@@ -5,7 +5,7 @@ Run with zero setup (pure stdlib, nothing placed anywhere):
 ```
 python main.py           # pricing/sizing/quoting demo with dry-run orders
 python run_phase1.py     # ticker mapping + coverage/band audit (one pass + gate report)
-python run_phase1.py --loop 300   # audit pass every 5 min; leave running for days
+python run_phase1.py --loop       # a pass every 10s (LOOP_SECONDS); --loop N overrides
 python run_phase1.py --report     # gate report from accumulated SQLite data
 python run_phase1.py --live       # same audit against REAL Kalshi markets (public API, no key)
 python kalshi_markets.py          # just list what Kalshi has open right now
@@ -123,6 +123,13 @@ in `config.py` and are **placeholders**: pre-game prop prices sit still for hour
 then jump on news, so calibrate them on logged history. Because of the 5-bar warm-up,
 the volatility layer only does anything after a market has been watched for about
 75 minutes (`--loop`).
+
+**Refresh loop:** a pass *starts* every `LOOP_SECONDS` (10 s) on a fixed schedule, so
+the cycle is 10 s whatever the pass takes (about 1.7 s live for the pilot's ~610 Kalshi
+lines, mock odds). A pass that overruns starts the next one at once. Fair values are
+stored only when they change, and each series' fee settings are re-read hourly.
+**Vendor cost:** each NFL pass is one SportsGameOdds request, billed per game returned,
+so 10 s × ~14 games is about 120,000 games a day. Check that against your plan.
 
 ### NFL first TD scorer (`KXNFLFIRSTTD`)
 

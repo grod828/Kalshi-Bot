@@ -195,5 +195,76 @@ class FanDuelPricingTests(unittest.TestCase):
         self.assertGreaterEqual(edge, config.FD_QUOTE_RULE["min_edge"] + extra - 1e-9)
 
 
+class RefreshLoopTests(unittest.TestCase):
+    def test_default_is_10_seconds(self):
+        self.assertEqual(config.LOOP_SECONDS, 10)
+
+    def fake_clock(self, pass_times):
+        """A clock that advances by each pass's duration and by each sleep."""
+        t = {"now": 0.0}
+        durations = iter(pass_times)
+        sleeps = []
+
+        def do_pass(_con):
+            t["now"] += next(durations)
+
+        def sleep(sec):
+            sleeps.append(sec)
+            t["now"] += sec
+        return (lambda: t["now"]), sleep, do_pass, sleeps, t
+
+    def test_passes_start_every_interval(self):
+        import run_phase1
+        clock, sleep, do_pass, sleeps, t = self.fake_clock([1.8, 2.0, 1.7])
+        took = run_phase1.run_loop(None, 10, passes=3, clock=clock, sleep=sleep, do_pass=do_pass)
+        self.assertEqual([round(x, 6) for x in took], [1.8, 2.0, 1.7])
+        self.assertEqual([round(x, 6) for x in sleeps], [8.2, 8.0])   # starts at 0, 10, 20
+        self.assertAlmostEqual(t["now"], 21.7)
+
+    def test_overrun_starts_next_pass_immediately(self):
+        import run_phase1
+        clock, sleep, do_pass, sleeps, _ = self.fake_clock([12.0, 1.0])
+        run_phase1.run_loop(None, 10, passes=2, clock=clock, sleep=sleep, do_pass=do_pass)
+        self.assertEqual(sleeps, [0.0])
+
+    def test_series_fee_lookup_cached(self):
+        from unittest import mock
+        import kalshi_markets
+        kalshi_markets._SERIES_CACHE.clear()
+        live = kalshi_markets.LiveKalshiMarkets(verbose=False)
+        with mock.patch.object(kalshi_markets, "_get",
+                               return_value={"series": {"fee_type": "quadratic"}}) as g:
+            live.series_info("KXNFLTD")
+            live.series_info("KXNFLTD")
+        self.assertEqual(g.call_count, 1)
+        kalshi_markets._SERIES_CACHE.clear()
+
+
+class ChangeOnlyStorageTests(unittest.TestCase):
+    def test_bar_opens_at_previous_close(self):
+        bars = v.make_bars([(0, .30), (BAR + 5, .36)], BAR)
+        self.assertEqual(bars[1], (.30, .36, .30, .36))       # the jump is inside bar 2
+
+    def test_unchanged_fair_not_stored_but_bars_reach_now(self):
+        con = sqlite3.connect(":memory:")
+        con.executescript(audit.SCHEMA)
+        for i in range(60):                                    # 10 minutes at 10s
+            vol = audit._volatility(con, "T", .30, 1_000_000 + 10 * i)
+        self.assertEqual(con.execute("SELECT COUNT(*) FROM fair_history").fetchone()[0], 1)
+        audit._volatility(con, "T", .31, 1_000_600)
+        self.assertEqual(con.execute("SELECT COUNT(*) FROM fair_history").fetchone()[0], 2)
+        vol = audit._volatility(con, "T", .31, 1_000_000 + 6 * BAR)
+        self.assertEqual(vol.bars, 7)                          # history reaches this pass
+
+    def test_window_starts_from_last_known_price(self):
+        con = sqlite3.connect(":memory:")
+        con.executescript(audit.SCHEMA)
+        audit._volatility(con, "T", .30, 0.0)
+        later = v.history_seconds() + 10 * BAR                 # flat for longer than the window
+        vol = audit._volatility(con, "T", .30, later)
+        self.assertEqual(vol.regime, "ranging")                # not "warming up"
+        self.assertEqual(con.execute("SELECT COUNT(*) FROM fair_history").fetchone()[0], 1)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -81,6 +81,13 @@ QUOTE_PULL_MIN_BEFORE_START = 0      # pull ALL quotes at game start, hard rule
 LINEUP_RISK_WINDOW_H = 4
 LINEUP_WINDOW_EXTRA_EDGE = 0.01      # +1c min_edge inside the risk window
 
+# ---- Refresh loop (run_phase1.py --loop) ----
+# A pass STARTS every LOOP_SECONDS (fixed schedule, not sleep-after-pass).
+# Each NFL pass = 1 vendor request returning every listed game; SportsGameOdds
+# bills per game returned, so 10s x ~14 games is ~120k games/day.
+LOOP_SECONDS = int(os.getenv("LOOP_SECONDS", "10"))
+SERIES_INFO_TTL_S = 3600         # re-read each series' fee settings hourly, not every pass
+
 # ---- Volatility (volatility.py) ----
 # Computed on OUR fair value, recorded every pass and cut into bars. Regime:
 #   expanding: Chaikin Volatility >= VOL_CHAIKIN_SPIKE  -> pull (no quote)

@@ -107,12 +107,20 @@ def _fanduel_inputs(books: dict[str, BookQuote], now: float):
 
 
 def _volatility(con: sqlite3.Connection, ticker: str, fair: float, ts: float):
-    """Record this pass's fair value, then judge the market's regime on its history."""
-    con.execute("INSERT INTO fair_history VALUES (?,?,?)", (ts, ticker, fair))
+    """Judge the market's regime on its fair-value history. Only CHANGES are
+    stored (at a 10s loop most passes repeat the last value): the window starts
+    from the last known price, and this pass's price closes it, so bars still
+    run up to now with nothing lost."""
+    start = ts - volatility.history_seconds()
     rows = con.execute("SELECT ts, fair FROM fair_history WHERE kalshi_ticker = ? "
-                       "AND ts > ? ORDER BY ts",
-                       (ticker, ts - volatility.history_seconds())).fetchall()
-    vol = volatility.assess(rows)
+                       "AND ts > ? ORDER BY ts", (ticker, start)).fetchall()
+    prior = con.execute("SELECT fair FROM fair_history WHERE kalshi_ticker = ? "
+                        "AND ts <= ? ORDER BY ts DESC LIMIT 1", (ticker, start)).fetchone()
+    if prior:
+        rows = [(start, prior[0])] + rows
+    if not rows or abs(rows[-1][1] - fair) > 1e-12:
+        con.execute("INSERT INTO fair_history VALUES (?,?,?)", (ts, ticker, fair))
+    vol = volatility.assess(rows + [(ts, fair)])
     con.execute("INSERT INTO vol_log VALUES (?,?,?,?,?,?,?)",
                 (ts, ticker, vol.regime, vol.indicator, vol.value, vol.extra_edge, vol.bars))
     return vol

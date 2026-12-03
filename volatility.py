@@ -41,7 +41,10 @@ class VolState:
 
 
 def make_bars(snapshots: list[tuple[float, float]], bar_seconds: float) -> list[Bar]:
-    """[(ts, price)] -> OHLC bars, oldest first; empty bars repeat the last close."""
+    """[(ts, price)] -> OHLC bars, oldest first. Each bar opens at the previous
+    bar's close (the price standing when the bar began), so a jump inside a bar
+    counts in its range even though only CHANGES are stored; a bar with no
+    snapshot repeats the last close."""
     if not snapshots:
         return []
     buckets: dict[int, list[float]] = {}
@@ -52,6 +55,8 @@ def make_bars(snapshots: list[tuple[float, float]], bar_seconds: float) -> list[
     for b in range(first, last + 1):
         pxs = buckets.get(b)
         if pxs:
+            if close is not None:
+                pxs = [close] + pxs
             bars.append((pxs[0], max(pxs), min(pxs), pxs[-1]))
             close = pxs[-1]
         else:

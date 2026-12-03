@@ -45,6 +45,7 @@ MONTHS = {m: i for i, m in enumerate(
      "JUL", "AUG", "SEP", "OCT", "NOV", "DEC"], start=1)}
 EVENT_DATE = re.compile(r"-(\d{2})([A-Z]{3})(\d{2})")
 TRADEABLE_STATUSES = {"active", "open"}
+_SERIES_CACHE: dict[tuple[str, str], tuple[float, dict]] = {}   # (base, ticker) -> (ts, series)
 
 
 # ---------------------------------------------------------------- parsing
@@ -148,9 +149,16 @@ class LiveKalshiMarkets:
         self.fees: dict[str, FeeSchedule] = {}
 
     def series_info(self, series_ticker: str) -> dict:
-        """GET /series/{t}; {} on failure (fees then fall back to worst case)."""
+        """GET /series/{t}, cached for config.SERIES_INFO_TTL_S (fees rarely change
+        and the loop runs every few seconds); {} on failure -> worst-case fees."""
+        key = (self.base, series_ticker)
+        hit = _SERIES_CACHE.get(key)
+        if hit and time.time() - hit[0] < config.SERIES_INFO_TTL_S:
+            return hit[1]
         try:
-            return _get(f"{self.base}/series/{series_ticker}").get("series", {})
+            info = _get(f"{self.base}/series/{series_ticker}").get("series", {})
+            _SERIES_CACHE[key] = (time.time(), info)
+            return info
         except (urllib.error.URLError, ValueError) as e:
             if self.verbose:
                 print(f"  kalshi {series_ticker}: series lookup failed ({e}); "

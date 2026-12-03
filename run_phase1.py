@@ -2,7 +2,7 @@
 
   python run_phase1.py            one pass (mock data, no keys needed)
   python run_phase1.py --live     same, but real Kalshi markets (public API, no key)
-  python run_phase1.py --loop 300 pass every 300s (leave running for days)
+  python run_phase1.py --loop     a pass every config.LOOP_SECONDS (10s); --loop N overrides
   python run_phase1.py --report   print gate report from accumulated DB
 
 --live is the same as KALSHI_MARKETS=live and writes to phase1_audit_live.sqlite
@@ -57,16 +57,37 @@ def one_pass(con) -> None:
             print("    volatility: " + ", ".join(f"{n} {r}" for r, n in st["regimes"].items()))
 
 
+def run_loop(con, interval: float, passes: int | None = None,
+             clock=time.monotonic, sleep=time.sleep, do_pass=None) -> list[float]:
+    """Start a pass every `interval` seconds on a fixed schedule: the sleep is
+    whatever is left of the interval after the pass. A pass that overruns starts
+    the next one immediately (no catch-up burst). Returns each pass's duration."""
+    do_pass = do_pass or one_pass
+    durations, next_start, n = [], clock(), 0
+    while passes is None or n < passes:
+        start = clock()
+        do_pass(con)
+        took = clock() - start
+        durations.append(took)
+        n += 1
+        next_start = max(next_start + interval, clock())
+        wait = next_start - clock()
+        if took > interval:
+            print(f"-- pass took {took:.1f}s, longer than the {interval:g}s interval --")
+        if passes is None or n < passes:
+            print(f"-- pass {took:.1f}s, next in {wait:.1f}s --\n")
+            sleep(max(0.0, wait))
+    return durations
+
+
 if __name__ == "__main__":
     con = open_db()
     if "--report" in sys.argv:
         print(gate_report(con))
     elif "--loop" in sys.argv:
-        interval = int(sys.argv[sys.argv.index("--loop") + 1])
-        while True:
-            one_pass(con)
-            print(f"-- sleeping {interval}s --\n")
-            time.sleep(interval)
+        i = sys.argv.index("--loop")
+        arg = sys.argv[i + 1] if i + 1 < len(sys.argv) else ""
+        run_loop(con, float(arg) if arg.replace(".", "", 1).isdigit() else config.LOOP_SECONDS)
     else:
         one_pass(con)
         print()
