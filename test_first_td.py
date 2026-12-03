@@ -2,6 +2,7 @@
 Run: python -m unittest -v"""
 import sqlite3
 import unittest
+from unittest import mock
 
 import audit
 import config
@@ -127,7 +128,13 @@ class WithinGameMatchTests(unittest.TestCase):
 
 
 class FirstTdAuditTests(unittest.TestCase):
+    """The sharp whole-field path (the pilot prices first TD from FanDuel
+    instead; this path is what runs when FAIR_FROM_FANDUEL excludes it)."""
+
     def setUp(self):
+        patch = mock.patch.object(config, "FAIR_FROM_FANDUEL", set())
+        patch.start()
+        self.addCleanup(patch.stop)
         self.con = sqlite3.connect(":memory:")
         self.con.executescript(audit.SCHEMA)
         names = {"fav": (450, 350), "mid": (600, 500), "l1": (1500, 1000), "l2": (1500, 1000),

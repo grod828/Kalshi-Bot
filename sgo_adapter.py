@@ -13,6 +13,7 @@ not per market, so we ask for every market we need in one request per league.
 Coverage per SGO's own market table (Nov 2026), sharps = Pinnacle/Circa/BookMaker:
   MLB HR        batting_homeRuns yn: Circa + Pinnacle; DK/FD
   NFL yardage   rushing/receiving_yards ou: Pinnacle, Circa, BookMaker; DK/FD
+  NFL anytime TD  touchdowns yn: Circa + Pinnacle; DK/FD (FanDuel yes-only).
   NFL first TD  firstTouchdown yn: Circa only; DK/FD. No D/ST or "no TD"
                 outcome is offered, so Kalshi's D/ST and No Touchdown markets
                 stay unmatched and the devigged field slightly overstates players.
@@ -45,6 +46,7 @@ MARKETS = {
     "nfl_rush_yds": (["NFL"], ["rushing_yards-PLAYER_ID-game-ou-over"]),
     "nfl_rec_yds": (["NFL"], ["receiving_yards-PLAYER_ID-game-ou-over"]),
     "nfl_first_td": (["NFL"], ["firstTouchdown-PLAYER_ID-game-yn-yes"]),
+    "nfl_attd": (["NFL"], ["touchdowns-PLAYER_ID-game-yn-yes"]),
     "corners": (["EPL", "LA_LIGA", "IT_SERIE_A", "BUNDESLIGA", "FR_LIGUE_1",
                  "UEFA_CHAMPIONS_LEAGUE"], ["cornerKicks-all-game-ou-over"]),
 }
@@ -54,6 +56,7 @@ STAT_TYPE = {
     ("rushing_yards", "ou"): "nfl_rush_yds",
     ("receiving_yards", "ou"): "nfl_rec_yds",
     ("firstTouchdown", "yn"): "nfl_first_td",
+    ("touchdowns", "yn"): "nfl_attd",
     ("cornerKicks", "ou"): "corners",
 }
 YES_SIDES, NO_SIDES = {"yes", "over"}, {"no", "under"}
@@ -97,8 +100,8 @@ def parse_events(events: list[dict], fetched_at: float | None = None,
             side = odd.get("sideID")
             if not mtype or odd.get("periodID") != "game" or odd.get("started"):
                 continue
-            if mtype == "nfl_first_td" and side != "yes":
-                continue
+            if mtype in ("nfl_first_td", "nfl_attd") and side != "yes":
+                continue                                # FanDuel quotes these yes-only
             ent = odd.get("statEntityID", "")
             if mtype == "corners":
                 if ent != "all":

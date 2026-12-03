@@ -5,7 +5,7 @@ Run with zero setup (pure stdlib, nothing placed anywhere):
 ```
 python main.py           # pricing/sizing/quoting demo with dry-run orders
 python run_phase1.py     # ticker mapping + coverage/band audit (one pass + gate report)
-python run_phase1.py --loop 300   # audit pass every 5 min; leave running for days
+python run_phase1.py --loop       # a pass every 10s (LOOP_SECONDS); --loop N overrides
 python run_phase1.py --report     # gate report from accumulated SQLite data
 python run_phase1.py --live       # same audit against REAL Kalshi markets (public API, no key)
 python kalshi_markets.py          # just list what Kalshi has open right now
@@ -90,6 +90,47 @@ Kalshi lists about 10 rungs per player (`KXNFLRSHYDS`, `KXNFLRECYDS`: "Jonathan 
   player's ladder (status `model`).
 - **Fees:** both series are plain `quadratic`, so resting orders pay nothing.
 
+### The pilot: NFL first TD + anytime TD, priced from FanDuel
+
+By default (`KALSHI_MARKET_SET=pilot`) the bot scans only first TD scorer (`KXNFLFIRSTTD`)
+and anytime TD (`KXNFLTD`, "Nico Collins: 1+ touchdowns"; 2+ markets skipped).
+`KALSHI_MARKET_SET=all` brings back yardage, MLB HR and corners.
+
+- **Fair value = FanDuel's implied probability ÷ 1.05** (`FD_ASSUMED_JUICE`), not the
+  sharp consensus (`FAIR_FROM_FANDUEL`). FanDuel quotes both markets yes-only.
+- **Quote rule** (`FD_QUOTE_RULE`): bid NO so a Kalshi buyer pays FanDuel's own price
+  (no 1¢ improvement), keeping at least 0.5¢ edge after fees, plus the volatility
+  add-on below. Example: FanDuel +125 (44.4%) → fair 42.3% → NO 56¢, edge ≈ 2¢.
+  Longshots past about +900 don't clear the floor.
+- FanDuel's price must be fresh (120 s); DraftKings is ignored for these markets.
+- The sharp whole-field devig for first TD (below) is still there: it's what runs
+  if `nfl_first_td` is taken out of `FAIR_FROM_FANDUEL`.
+
+### Volatility (`volatility.py`)
+
+Every priced line's fair value is stored each pass (`fair_history`) and cut into
+15-minute bars. Each pass, per market:
+
+| Regime | Detected by | Effect |
+|---|---|---|
+| Warming up | < 5 bars of history | no adjustment |
+| Expanding | Chaikin Volatility ≥ +50% (and range ≥ 0.5¢) | **pull**: no quote |
+| Trending | efficiency ratio ≥ 0.5 over 8 bars | min edge + 1 × ATR(8) |
+| Ranging | otherwise | min edge + 0.5 × Bollinger half-width (20 bars, 2 sd) |
+
+The add-on is capped at 3¢. Each decision is logged to `vol_log`. All the numbers are
+in `config.py` and are **placeholders**: pre-game prop prices sit still for hours and
+then jump on news, so calibrate them on logged history. Because of the 5-bar warm-up,
+the volatility layer only does anything after a market has been watched for about
+75 minutes (`--loop`).
+
+**Refresh loop:** a pass *starts* every `LOOP_SECONDS` (10 s) on a fixed schedule, so
+the cycle is 10 s whatever the pass takes (about 1.7 s live for the pilot's ~610 Kalshi
+lines, mock odds). A pass that overruns starts the next one at once. Fair values are
+stored only when they change, and each series' fee settings are re-read hourly.
+**Vendor cost:** each NFL pass is one SportsGameOdds request, billed per game returned,
+so 10 s × ~14 games is about 120,000 games a day. Check that against your plan.
+
 ### NFL first TD scorer (`KXNFLFIRSTTD`)
 
 One Kalshi market per outcome: about 20 players, both D/STs ("HOU Texans D/ST"), and
@@ -133,6 +174,7 @@ What it does: devigs Pinnacle/Circa/BookMaker (mock feed), builds weighted conse
 - `pricing.py` — devig (multiplicative + power), consensus, isotonic ladder smoothing
 - `ladders.py` — NFL yardage ladders: lognormal fitted to the sharp lines prices every Kalshi rung
 - `pricing.py` also devigs one-sided multi-outcome fields (`devig_field`, `field_consensus`) for first TD scorer
+- `volatility.py` — per-market regime from recorded fair values: Chaikin spike → pull, ATR (trending) or Bollinger (ranging) → extra edge
 - `fees.py` — Kalshi fee math; edges and sizing are measured **after** fees (see below)
 - `quoting.py` — quote band + bankroll sizing + outlier guards: no quote if edge > 8¢ (`max_edge`) or the sharps disagree by > 4¢ (`max_sharp_spread`); `Config` holds all knobs
 - `mapping.py` — Kalshi↔vendor ticker matching: normalize → exact → fuzzy → overrides.csv; unmatched and ambiguous lines never trade
