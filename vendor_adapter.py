@@ -38,6 +38,9 @@ FIRST_TD_FIELD = [
     ("Ashton Dulin", 5000, 4000), ("Daniel Jones", 4000, 3000),
     ("Drew Ogletree", 5000, 4000), ("Jelani Woods", 5000, 4000),
 ]
+# Anytime TD, same game: (outcome, FanDuel American odds, yes-only)
+ATTD_FD = [("Jonathan Taylor", -120), ("Nico Collins", 125), ("Emari Demercado", 150),
+           ("Dalton Schultz", 250), ("Tank Dell", 300), ("CJ Stroud", 1000)]
 
 
 class MockVendorAdapter:
@@ -61,6 +64,8 @@ class MockVendorAdapter:
             # first TD scorer: event_id groups the field (the vendor's game id)
             **{f"v-ftd-{i}": MarketKey("nfl_first_td", name, None, TODAY, event_id="v-g-indhou")
                for i, (name, _, _) in enumerate(FIRST_TD_FIELD)},
+            **{f"v-attd-{i}": MarketKey("nfl_attd", name, None, TODAY, event_id="v-g-indhou")
+               for i, (name, _) in enumerate(ATTD_FD)},
         }
         q = lambda y, n: {  # sharps + retail for one line
             "pinnacle": BookQuote("pinnacle", y, n),
@@ -97,6 +102,8 @@ class MockVendorAdapter:
                 "draftkings": BookQuote("draftkings", dk, None),
                 "fanduel": BookQuote("fanduel", dk - 50, None),
             } for i, (_, sharp, dk) in enumerate(FIRST_TD_FIELD)},
+            **{f"v-attd-{i}": {"fanduel": BookQuote("fanduel", fd, None)}
+               for i, (_, fd) in enumerate(ATTD_FD)},
         }
         return markets, quotes
 
@@ -132,6 +139,13 @@ class MockKalshiMarkets:
                    ("HOUTDELL1", "Tank Dell"), ("HOUCSTROUD7", "C.J. Stroud"),
                    ("INDLTREADWELL13", "Laquon Treadwell"), ("HOUHOUDST", "HOU Texans D/ST"),
                    ("INDINDDST", "IND Colts D/ST"), ("NONE", "No Touchdown"))},
+            # anytime TD (KXNFLTD "1+ touchdowns")
+            **{f"KXNFLTD-26JUL16INDHOU-{suffix}-1":
+               MarketKey("nfl_attd", name, None, TODAY, event_id="KXNFLTD-26JUL16INDHOU")
+               for suffix, name in (
+                   ("INDJTAYLOR28", "Jonathan Taylor"), ("HOUNCOLLINS12", "Nico Collins"),
+                   ("HOUEDEMERCADO31", "Emari Demercado"), ("HOUDSCHULTZ86", "Dalton Schultz"),
+                   ("HOUTDELL1", "Tank Dell"), ("HOUCSTROUD7", "C.J. Stroud"))},
             **{f"KXEPLCORN-26JUL16-ARSCHE-{l}":
                MarketKey("corners", "Arsenal vs Chelsea", l, TODAY,
                          event_id="KXEPLCORNERS-26JUL16ARSCHE")

@@ -17,7 +17,8 @@ from collections import defaultdict
 import config
 from ladders import fit_ladder
 from mapping import Mapping, MarketKey, ladder_group
-from pricing import BookQuote, consensus_fair, field_consensus, sharp_spread
+from pricing import BookQuote, american_to_prob, consensus_fair, field_consensus, sharp_spread
+import volatility
 from quoting import Config as StratConfig
 from quoting import compute_quote
 
@@ -29,6 +30,12 @@ CREATE TABLE IF NOT EXISTS coverage (
 CREATE TABLE IF NOT EXISTS event_log (
   ts REAL, market_type TEXT, event_id TEXT, game_date TEXT,
   kalshi_lines INT, mapped INT, quotable INT
+);
+CREATE TABLE IF NOT EXISTS fair_history (ts REAL, kalshi_ticker TEXT, fair REAL);
+CREATE INDEX IF NOT EXISTS fair_history_ticker ON fair_history (kalshi_ticker, ts);
+CREATE TABLE IF NOT EXISTS vol_log (
+  ts REAL, kalshi_ticker TEXT, regime TEXT, indicator TEXT, value REAL,
+  extra_edge REAL, bars INT
 );
 CREATE TABLE IF NOT EXISTS band_log (
   ts REAL, kalshi_ticker TEXT, vendor_id TEXT, market_type TEXT,
@@ -87,6 +94,30 @@ def _ladder_inputs(kmk: MarketKey, vendor_id: str, vendor_markets: dict,
             config.LADDER_MODEL_EXTRA_EDGE, "")
 
 
+def _fanduel_inputs(books: dict[str, BookQuote], now: float):
+    """Pilot pricing: fair = FanDuel's implied probability / (1 + assumed juice),
+    and FanDuel is also the price Kalshi buyers are compared against.
+    Returns (fair, retail, skip_reason)."""
+    fd = books.get("fanduel")
+    if fd is None or fd.yes_american is None:
+        return None, [], "no FanDuel price"
+    if now - fd.ts > config.MAX_QUOTE_AGE_S:
+        return None, [], "stale FanDuel price"
+    return american_to_prob(fd.yes_american) / (1 + config.FD_ASSUMED_JUICE), [fd], ""
+
+
+def _volatility(con: sqlite3.Connection, ticker: str, fair: float, ts: float):
+    """Record this pass's fair value, then judge the market's regime on its history."""
+    con.execute("INSERT INTO fair_history VALUES (?,?,?)", (ts, ticker, fair))
+    rows = con.execute("SELECT ts, fair FROM fair_history WHERE kalshi_ticker = ? "
+                       "AND ts > ? ORDER BY ts",
+                       (ticker, ts - volatility.history_seconds())).fetchall()
+    vol = volatility.assess(rows)
+    con.execute("INSERT INTO vol_log VALUES (?,?,?,?,?,?,?)",
+                (ts, ticker, vol.regime, vol.indicator, vol.value, vol.extra_edge, vol.bars))
+    return vol
+
+
 def _field_inputs(vendor_id: str, vendor_markets: dict, vendor_quotes: dict, cache: dict):
     """Fair value for one outcome of a field market (first TD scorer): each
     sharp book's whole field for the game is devigged, then averaged.
@@ -122,19 +153,22 @@ def run_audit_pass(
     side: str = "yes",
     fees_by_ticker: dict | None = None,         # ticker -> fees.FeeSchedule
     vendor_markets: dict | None = None,         # vendor_id -> MarketKey (ladders)
+    ts: float | None = None,                    # pass time (tests replay history)
 ) -> dict:
     """fees_by_ticker: real Kalshi fee schedules (live runs). Tickers without
     one use strat.fees, the worst-case assumption.
     vendor_markets: needed to price ladder rungs (config.LADDER_TYPES) from
     the player's whole sharp ladder; without it ladders price line-by-line.
-    side: default; config.QUOTE_SIDE overrides it per market type."""
+    side: default; config.QUOTE_SIDE overrides it per market type.
+    Every priced line's fair value is recorded; volatility.assess() then either
+    pulls the line (Chaikin spike) or adds an ATR/Bollinger amount to min_edge."""
     fees_by_ticker = fees_by_ticker or {}
     ladder_cache: dict = {}
     field_cache: dict = {}
     # Field markets: only one outcome's NO can lose, so each outcome may use a
     # share of the whole event budget (see config.FIELD_OUTCOME_BUDGET_FRAC).
     field_budget = strat.event_budget * config.FIELD_OUTCOME_BUDGET_FRAC
-    ts = time.time()
+    ts = ts if ts is not None else time.time()
     by_type: dict[str, dict] = {}
     events: dict[str, dict] = {}     # game -> per-pass counts, for events/day
     line_budget = strat.event_budget / strat.lines_per_event_hr
@@ -144,7 +178,7 @@ def run_audit_pass(
         mtype = kmk.market_type
         st = by_type.setdefault(mtype, dict(kalshi_lines=0, mapped=0, fuzzy=0,
                                             unmatched=0, sharp=0, retail=0,
-                                            modeled=0, skipped={}))
+                                            modeled=0, skipped={}, regimes={}))
         ev = events.setdefault(kmk.event(), dict(mtype=mtype, date=kmk.game_date,
                                                  lines=0, mapped=0, quotable=0))
         st["kalshi_lines"] += 1
@@ -157,8 +191,14 @@ def run_audit_pass(
         if m.status == "fuzzy":
             st["fuzzy"] += 1
 
-        extra, skip, budget = 0.0, "", line_budget
-        if mtype in config.LADDER_TYPES and vendor_markets is not None:
+        extra, skip, budget, line_cfg = 0.0, "", line_budget, strat
+        if mtype in config.FAIR_FROM_FANDUEL:
+            fair, retail, skip = _fanduel_inputs(vendor_quotes.get(m.vendor_id, {}), ts)
+            spread = None
+            line_cfg = dataclasses.replace(strat, **config.FD_QUOTE_RULE)
+            if mtype in config.FIELD_TYPES:
+                budget = field_budget
+        elif mtype in config.LADDER_TYPES and vendor_markets is not None:
             fair, sharps, retail, extra, skip = _ladder_inputs(
                 kmk, m.vendor_id, vendor_markets, vendor_quotes, ladder_cache)
             spread = sharp_spread(sharps, max_age_s=config.MAX_QUOTE_AGE_S)
@@ -180,7 +220,18 @@ def run_audit_pass(
         if fair is None or not retail:
             continue
 
-        line_cfg = dataclasses.replace(strat, min_edge=strat.min_edge + extra) if extra else strat
+        vol = _volatility(con, m.kalshi_ticker, fair, ts)
+        st["regimes"][vol.regime] = st["regimes"].get(vol.regime, 0) + 1
+        if vol.pull:
+            why = "volatility spike: pulled"
+            st["skipped"][why] = st["skipped"].get(why, 0) + 1
+            con.execute("INSERT INTO band_log VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+                        (ts, m.kalshi_ticker, m.vendor_id, mtype, fair, 0, 0, 0, 0, 0,
+                         f"NO QUOTE: Chaikin volatility +{vol.value:.0f}%: pulled"))
+            continue
+        extra += vol.extra_edge
+        if extra:
+            line_cfg = dataclasses.replace(line_cfg, min_edge=line_cfg.min_edge + extra)
         q = compute_quote(fair, retail, config.QUOTE_SIDE.get(mtype, side), budget, line_cfg,
                           sharp_spread=spread, fees=fees_by_ticker.get(m.kalshi_ticker))
         quotable = int(q is not None and q.contracts > 0)

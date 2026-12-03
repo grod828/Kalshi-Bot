@@ -16,6 +16,8 @@ Kalshi conventions handled here (verified against the live API, Nov 2026):
   1st TD   "Nico Collins: 1st Touchdown" -> entity "Nico Collins", one market
            per outcome incl. "HOU Texans D/ST" and "No Touchdown". Kalshi lists
            only likely scorers: an unlisted scorer resolves every market No.
+  ATTD     KXNFLTD "Nico Collins: 1+ touchdowns" (greater 0.5) -> anytime TD;
+           2+ TD markets skipped. Includes D/STs ("HOU Texans D/ST").
   date     taken from the event ticker (KXEPLCORNERS-26NOV23BREEVE -> 2026-11-23),
            which is the "originally scheduled" date in Kalshi's rules text.
 
@@ -98,13 +100,14 @@ def event_to_keys(market_type: str, event: dict) -> dict[str, MarketKey]:
             if outcome:
                 out[mkt["ticker"]] = MarketKey(market_type, outcome, None, date,
                                                event_id=event.get("event_ticker", ""))
-        elif market_type == "mlb_hr":
-            # 1+ HR only: floor_strike 0.5 with strike_type "greater"
+        elif market_type in ("mlb_hr", "nfl_attd"):
+            # 1+ only (HR / anytime TD): floor_strike 0.5, strike_type "greater";
+            # "Sal Frelick: 1+ home runs?", "Nico Collins: 1+ touchdowns"
             if (mkt.get("strike_type"), mkt.get("floor_strike")) != ("greater", 0.5):
                 continue
             player = mkt.get("title", "").split(":")[0].strip()
             if player:
-                out[mkt["ticker"]] = MarketKey("mlb_hr", player, None, date,
+                out[mkt["ticker"]] = MarketKey(market_type, player, None, date,
                                                event_id=event.get("event_ticker", ""))
     return out
 

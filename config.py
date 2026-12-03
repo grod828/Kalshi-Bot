@@ -16,19 +16,35 @@ KALSHI_DATA_ENV = os.getenv("KALSHI_DATA_ENV", "prod")   # "prod" | "demo"
 
 # Series tickers to scan (verified against GET /series, Nov 2026).
 # Total-corners series only; Kalshi's *TCORNERS series are team corners.
-KALSHI_SERIES = {
+ALL_SERIES = {
     "mlb_hr": ["KXMLBHR"],            # "Pro Baseball Home Runs" (empty in offseason)
     "corners": ["KXEPLCORNERS", "KXUCLCORNERS", "KXLALIGACORNERS",
                 "KXSERIEACORNERS", "KXBUNDESLIGACORNERS", "KXLIGUE1CORNERS"],
     "nfl_rush_yds": ["KXNFLRSHYDS"],  # "Jonathan Taylor: 25+ rushing yards" ladders
     "nfl_rec_yds": ["KXNFLRECYDS"],   # receiving yards ladders
     "nfl_first_td": ["KXNFLFIRSTTD"], # first TD scorer: one market per player/D-ST/No TD
+    "nfl_attd": ["KXNFLTD"],          # anytime TD: "Nico Collins: 1+ touchdowns" (1+ only)
 }
+# The pilot (Dec 2026): NFL first TD scorer + anytime TD only. KALSHI_MARKET_SET=all
+# brings back yardage ladders, MLB HR and corners.
+PILOT_TYPES = ("nfl_first_td", "nfl_attd")
+KALSHI_MARKET_SET = os.getenv("KALSHI_MARKET_SET", "pilot")      # "pilot" | "all"
+KALSHI_SERIES = (ALL_SERIES if KALSHI_MARKET_SET == "all"
+                 else {t: ALL_SERIES[t] for t in PILOT_TYPES})
 
 # Which side we bid, per market type (one-way). Yardage: we sell the
 # milestone overs retail likes (bid NO), like holding "under 40 yards".
 QUOTE_SIDE = {"mlb_hr": "yes", "corners": "yes",
-              "nfl_rush_yds": "no", "nfl_rec_yds": "no", "nfl_first_td": "no"}
+              "nfl_rush_yds": "no", "nfl_rec_yds": "no", "nfl_first_td": "no",
+              "nfl_attd": "no"}
+
+# ---- FanDuel-priced markets (the pilot) ----
+# Fair value = FanDuel's implied probability / (1 + assumed juice), instead of
+# the sharp consensus. Quote rule: Kalshi buyers pay FanDuel's own price
+# (improvement 0) and we keep at least min_edge after fees (+ volatility).
+FAIR_FROM_FANDUEL = {"nfl_first_td", "nfl_attd"}
+FD_ASSUMED_JUICE = 0.05
+FD_QUOTE_RULE = {"improvement": 0.0, "min_edge": 0.005}
 
 # ---- Field markets: exactly one outcome wins (first TD scorer) ----
 FIELD_TYPES = {"nfl_first_td"}
@@ -65,13 +81,35 @@ QUOTE_PULL_MIN_BEFORE_START = 0      # pull ALL quotes at game start, hard rule
 LINEUP_RISK_WINDOW_H = 4
 LINEUP_WINDOW_EXTRA_EDGE = 0.01      # +1c min_edge inside the risk window
 
+# ---- Volatility (volatility.py) ----
+# Computed on OUR fair value, recorded every pass and cut into bars. Regime:
+#   expanding: Chaikin Volatility >= VOL_CHAIKIN_SPIKE  -> pull (no quote)
+#   trending:  efficiency ratio >= VOL_TREND_ER          -> +ATR_EDGE_MULT x ATR
+#   ranging:   otherwise                                 -> +BOLL_EDGE_MULT x band half-width
+# All PLACEHOLDERS: pre-game prop prices move in jumps; calibrate on logged data.
+VOL_BAR_SECONDS = 900            # 15-minute bars
+VOL_MIN_BARS = 5                 # fewer bars: "warming up", no adjustment
+VOL_ER_BARS = 8                  # efficiency-ratio lookback
+VOL_TREND_ER = 0.5
+VOL_ATR_BARS = 8                 # Wilder ATR period
+ATR_EDGE_MULT = 1.0
+VOL_BOLL_BARS = 20               # Bollinger lookback (uses what exists, >= VOL_MIN_BARS)
+VOL_BOLL_K = 2.0
+BOLL_EDGE_MULT = 0.5             # half of the 2-sd half-width = 1 sd
+VOL_CHAIKIN_EMA = 5              # EMA of bar high-low range
+VOL_CHAIKIN_ROC = 5              # rate-of-change lookback, in bars
+VOL_CHAIKIN_SPIKE = 50.0         # % rise in the range EMA that pulls quotes
+VOL_CHAIKIN_MIN_RANGE = 0.005    # ...and only if that range EMA is >= 0.5c
+VOL_MAX_EXTRA_EDGE = 0.03        # cap on the volatility add-on (3c)
+
 # ---- Mapping ----
 FUZZY_THRESHOLD = 0.82       # difflib ratio below this -> needs manual review
 OVERRIDES_CSV = "overrides.csv"
 
 # ---- Phase 1 gate: judged PER SPORT (both parts must pass for a sport) ----
 SPORT_OF = {"mlb_hr": "mlb", "corners": "soccer",
-            "nfl_rush_yds": "nfl", "nfl_rec_yds": "nfl", "nfl_first_td": "nfl"}
+            "nfl_rush_yds": "nfl", "nfl_rec_yds": "nfl", "nfl_first_td": "nfl",
+            "nfl_attd": "nfl"}
 # Part 1: avg distinct games with >= 1 mapped line, per day or per week.
 # Weeks run Tuesday-Monday (one NFL week Thu-Mon; one soccer round Fri-Mon).
 # PLACEHOLDER thresholds; set them from what each sport can actually supply:

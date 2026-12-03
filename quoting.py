@@ -109,7 +109,7 @@ def compute_quote(
     while hi_c >= lo_c and fair_side - hi_c / 100 - fee_at(hi_c) < cfg.min_edge - 1e-9:
         hi_c -= 1
     if lo_c > hi_c:
-        return Quote(side, 0, 0, 0.0, f"NO QUOTE: band empty (need >= {lo_c}c to beat DK/FD, "
+        return Quote(side, 0, 0, 0.0, f"NO QUOTE: band empty (need >= {lo_c}c vs DK/FD, "
                                       f"but edge floor after fees caps at {hi_c}c)")
     price = lo_c  # bottom of band = max edge; step up later if fills are scarce
     fee = fee_at(price)
@@ -131,7 +131,7 @@ def compute_quote(
     return Quote(side, price, contracts, edge,
                  f"quote {side.upper()} {price}c x{contracts} | edge {edge:.3f} "
                  f"after {fee*100:.2f}c fee | "
-                 f"counterparty beats DK/FD ({round(retail*100)}c) at {100-price}c", fee)
+                 f"counterparty pays {100-price}c vs DK/FD {round(retail*100)}c", fee)
 
 
 def size_ladder(

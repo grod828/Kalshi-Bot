@@ -48,11 +48,13 @@ def one_pass(con) -> None:
                            vendor_markets=vendor_markets)
     for mtype, st in stats.items():
         print(f"  {mtype}: {st['mapped']}/{st['kalshi_lines']} mapped, "
-              f"{st['sharp']} with sharp fair value"
+              f"{st['sharp']} with fair value"
               + (f" ({st['modeled']} from ladder model)" if st["modeled"] else "")
               + f", {st['retail']} with DK/FD quotes")
         for why, n in st["skipped"].items():
             print(f"    {n} not priced: {why}")
+        if st["regimes"]:
+            print("    volatility: " + ", ".join(f"{n} {r}" for r, n in st["regimes"].items()))
 
 
 if __name__ == "__main__":
