@@ -5,7 +5,7 @@ import math
 from dataclasses import dataclass
 
 from fees import WORST_CASE, FeeSchedule
-from pricing import BookQuote, american_to_prob
+from pricing import BookQuote, american_to_prob, improve_odds
 
 
 @dataclass
@@ -17,6 +17,7 @@ class Config:
     min_edge: float = 0.02            # keep >= 2c vs fair, after fees: the floor for EVERY market
     improvement: float = 0.01         # beat DK/FD by >= 1c
     improvement_rel: float = 0.0      # ...and by this share of their price (0.03 = 3% better)
+    improvement_odds: float = 0.0     # ...and by this many American-odds points (3: +100 -> +103)
     depth_multiple: float = 3.0       # size <= 3x top-of-book depth
     hard_cap_contracts: int = 2000
     # Outlier guards: a huge apparent edge is more often OUR error (stale feed,
@@ -92,14 +93,17 @@ def compute_quote(
         retail = retail_best_no_price(dk_fd)
         if retail is None:
             return None
-        # counterparty pays at most retail x (1 - rel) - improvement: better than DK/FD
-        lo = 1 - retail * (1 - cfg.improvement_rel) + cfg.improvement
+        # counterparty pays at most DK/FD's price, improved by improvement_odds
+        # points, x (1 - rel), minus improvement cents: better than DK/FD
+        lo = 1 - improve_odds(retail, cfg.improvement_odds) * (1 - cfg.improvement_rel) \
+            + cfg.improvement
         hi = fair_p - cfg.min_edge          # we keep our edge
     else:
         retail = retail_best_yes_price(dk_fd)
         if retail is None:
             return None
-        lo = 1 - retail * (1 - cfg.improvement_rel) + cfg.improvement
+        lo = 1 - improve_odds(retail, cfg.improvement_odds) * (1 - cfg.improvement_rel) \
+            + cfg.improvement
         hi = (1 - fair_p) - cfg.min_edge
 
     fees = fees or cfg.fees

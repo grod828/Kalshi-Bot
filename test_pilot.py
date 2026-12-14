@@ -203,7 +203,7 @@ class FanDuelPricingTests(unittest.TestCase):
 
 class CornersPilotTests(unittest.TestCase):
     """Soccer total corners: buy overs, fair from FanDuel's own over/under,
-    Kalshi under-buyers pay >= 3% less than FanDuel's under, 2c floor."""
+    Kalshi under-buyers get FanDuel's under odds + 3 points, 2c floor."""
     T0 = 2_000_000.0
 
     def setUp(self):
@@ -225,7 +225,7 @@ class CornersPilotTests(unittest.TestCase):
     def test_pilot_defaults(self):
         self.assertEqual(config.PILOT_TYPES, ("corners",))
         self.assertEqual(config.QUOTE_SIDE["corners"], "yes")
-        self.assertEqual(config.QUOTE_RULES["corners"]["improvement_rel"], 0.03)
+        self.assertEqual(config.QUOTE_RULES["corners"]["improvement_odds"], 3)
         self.assertEqual(StratConfig().min_edge, 0.02)
         self.assertTrue(all("min_edge" not in r for r in config.QUOTE_RULES.values()))
 
@@ -233,12 +233,12 @@ class CornersPilotTests(unittest.TestCase):
         _, (fair, _, _) = self.run_pass(-115, -115)
         self.assertAlmostEqual(fair, 0.5)
 
-    def test_buys_over_and_under_buyer_beats_fanduel_by_3pct(self):
-        _, (_, quotable, reason) = self.run_pass(-125, -125)   # wide line: under 55.6c
+    def test_under_buyer_gets_fanduel_odds_plus_3(self):
+        _, (_, quotable, reason) = self.run_pass(-125, -125)   # FanDuel under -125
         self.assertEqual(quotable, 1)
-        self.assertIn("quote YES 47c", reason)                # under-buyer pays 53c
-        under_paid = 1 - 0.47
-        self.assertLessEqual(under_paid, american_to_prob(-125) * 0.97 + 1e-9)
+        self.assertIn("quote YES 46c", reason)                # under-buyer pays 54c (-117)
+        under_paid = 1 - 0.46
+        self.assertLessEqual(under_paid, american_to_prob(-122) + 1e-9)   # at least -122
         edge = float(reason.split("edge ")[1].split()[0])
         self.assertGreaterEqual(edge, 0.02)
 
@@ -246,10 +246,11 @@ class CornersPilotTests(unittest.TestCase):
         _, (_, quotable, _) = self.run_pass(-320, 240)
         self.assertEqual(quotable, 0)
 
-    def test_typical_line_does_not_clear_3pct_plus_2c(self):
-        # -115/-115: FanDuel's under vig is 3.5c; 3% of 53.5c (1.6c) + our 2c needs more
-        _, (_, quotable, _) = self.run_pass(-115, -115)
-        self.assertEqual(quotable, 0)
+    def test_typical_line_quotes_at_3_points(self):
+        # -115/-115: user must get -112 or better (52.8c) -> our YES 48c, edge 2.0c
+        _, (_, quotable, reason) = self.run_pass(-115, -115)
+        self.assertEqual(quotable, 1)
+        self.assertIn("quote YES 48c", reason)
 
     def test_one_sided_fanduel_line_skipped(self):
         st, row = self.run_pass(-115, None)

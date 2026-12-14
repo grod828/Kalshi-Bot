@@ -48,13 +48,15 @@ FD_TWO_SIDED = {"corners"}
 FD_ASSUMED_JUICE = 0.05
 # Quote rule overrides per market type (quoting.Config fields). The 2c min_edge
 # floor is NOT overridden anywhere: it applies to every market.
-#   improvement      cents the Kalshi counterparty must beat FanDuel by
-#   improvement_rel  share of FanDuel's price they must beat it by
+#   improvement       cents the Kalshi counterparty must beat FanDuel by
+#   improvement_rel   share of FanDuel's price they must beat it by
+#   improvement_odds  American-odds points they must beat it by (3: +100 -> +103)
 QUOTE_RULES = {
     "nfl_first_td": {"improvement": 0.0},
     "nfl_attd": {"improvement": 0.0},
-    # corners: Kalshi under-buyers pay at least 3% less than FanDuel's under
-    "corners": {"improvement": 0.0, "improvement_rel": 0.03},
+    # corners: the Kalshi under-buyer gets FanDuel's under odds + 3 points
+    # (FanDuel +100 -> they get +103 and we hold the over at -103)
+    "corners": {"improvement": 0.0, "improvement_odds": 3},
 }
 
 # ---- Field markets: exactly one outcome wins (first TD scorer) ----

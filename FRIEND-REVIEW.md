@@ -70,10 +70,11 @@ min_edge during the lineup-risk window (last 4h).
    Bollinger half-width (ranging) to the required edge, capped at 3¢. Do you use
    volatility on pre-game props at all, and on which series (your fair, Kalshi mid)?
 9c. Pilot pricing (soccer total corners): we buy overs. Fair value is FanDuel's own
-   over/under with the vig removed, the Kalshi under-buyer must pay 3% less than
-   FanDuel's under, and we keep a 2¢ floor. Only FanDuel's vig on the under is left
-   to split, so big over favorites rarely quote. Is FanDuel a good enough fair source
-   for corners, and does "3% better than FanDuel" get filled on Kalshi?
+   over/under with the vig removed; the Kalshi under-buyer gets FanDuel's under odds
+   + 3 points (FanDuel +100 -> they get +103, we hold -103); we keep a 2¢ floor.
+   About half of typical rungs quote, at 2-4.5¢ edge. After Kalshi's taker fee the
+   user pays slightly more than FanDuel. Is FanDuel a good enough fair source for
+   corners, and do Kalshi users compare against sportsbooks at all?
 10. Pre-game adverse selection = mostly lineup/injury news. MLB lineups drop 2–4h
     before first pitch — do you pause HR quotes until lineups confirm, widen edge
     in that window (we default +1¢), or just eat it?
