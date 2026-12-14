@@ -98,34 +98,32 @@ By default (`KALSHI_MARKET_SET=pilot`) the bot scans only soccer total corners (
 `KX…CORNERS`: EPL, Champions League, La Liga, Serie A, Bundesliga, Ligue 1).
 `KALSHI_MARKET_SET=all` brings back the NFL markets and MLB HR.
 
-- **Side:** we post **resting limit orders on the over** (YES bids on "9+ total
-  corners") and never take liquidity; Kalshi users who want the under fill them by
-  buying NO.
+- **Side:** we **sell the over**: resting limit orders to buy **NO** on "9+ total
+  corners". Kalshi users buying the over (YES) fill them, and we win if the game goes
+  under. We never take liquidity.
 - **Fair value:** FanDuel's own over/under at that line with the vig removed
   (`FD_TWO_SIDED`). A line where FanDuel shows only one side isn't priced. Our vendor
   has no sharp-book corners prices, so this replaces the sharp consensus.
-- **Quote rule** (`QUOTE_RULES["corners"]`): the Kalshi under-buyer gets **FanDuel's under
-  odds + 3 points** (`improvement_odds`): FanDuel +100 → they get +103, and we hold the
-  over at -103. We keep at least **2¢** edge after fees. Kalshi trades in whole cents and
-  our bid rounds in the user's favor, so near even money they usually get about 1¢ more
-  (+104 rather than +103).
-- **Results on sample lines** (no maker fee on corners): 5 of 9 quote, at 2.0–4.5¢ edge.
+- **Quote rule** (`QUOTE_RULES["corners"]`): the Kalshi over-buyer gets **FanDuel's over
+  odds + 3 points** (`improvement_odds`): FanDuel over +100 → they get +103. We keep at
+  least **2¢** edge after fees. Kalshi trades in whole cents and our bid rounds in the
+  buyer's favor, so near even money they often get a bit more (-108 rather than -112).
+- **Results on sample lines** (no maker fee on corners): 6 of 9 post an order, at
+  2.0–4.0¢ edge. Low rungs, where the over is a big favorite, post most easily, because
+  FanDuel's vig sits on the over there. Longshot overs (high rungs) don't post.
 
-| Line (FD over/under) | User gets the under at | Better than FD by | User after Kalshi taker fee | Our over bid | Our edge |
+| Line (FD over/under) | Over-buyer pays if filled | Better than FD | Buyer after Kalshi taker fee | Our resting order | Our edge if filled |
 |---|---|---|---|---|---|
-| 7.5 (-320/+240) | no quote | | | | |
-| 8.5 (-175/+135) | no quote | | | | |
-| 8.5 (-200/+150) | no quote | | | | |
-| 9.5 (-130/+100) | 49¢ (+104) | 1.0¢ | 50.7¢ vs FD 50.0¢ | YES 51¢ | 2.1¢ |
-| 9.5 (-115/-115) | 52¢ (-108) | 1.5¢ | 53.7¢ vs FD 53.5¢ | YES 48¢ | 2.0¢ |
-| 10.5 (-110/-120) | no quote (1¢ short) | | | | |
-| 10.5 (+140/-185) | 64¢ (-178) | 0.9¢ | 65.6¢ vs FD 64.9¢ | YES 36¢ | 3.1¢ |
-| 11.5 (+230/-320) | 76¢ (-317) | 0.2¢ | 77.3¢ vs FD 76.2¢ | YES 24¢ | 4.5¢ |
-| 9.5 (-125/-125), wide | 54¢ (-117) | 1.6¢ | 55.7¢ vs FD 55.6¢ | YES 46¢ | 4.0¢ |
+| 7.5 (-320/+240) | 76¢ (-317) | 0.2¢ | 77.3¢ vs FD 76.2¢ | NO 24¢ | 3.9¢ |
+| 8.5 (-175/+135) | 63¢ (-170) | 0.6¢ | 64.6¢ vs FD 63.6¢ | NO 37¢ | 3.1¢ |
+| 8.5 (-200/+150) | 66¢ (-194) | 0.7¢ | 67.6¢ vs FD 66.7¢ | NO 34¢ | 3.5¢ |
+| 9.5 (-115/-115) | 52¢ (-108) | 1.5¢ | 53.7¢ vs FD 53.5¢ | NO 48¢ | 2.0¢ |
+| 10.5 (-110/-120) | 51¢ (-104) | 1.4¢ | 52.7¢ vs FD 52.4¢ | NO 49¢ | 2.0¢ |
+| 9.5 (-125/-125), wide | 54¢ (-117) | 1.6¢ | 55.7¢ vs FD 55.6¢ | NO 46¢ | 4.0¢ |
+| 9.5 (-130/+100), 10.5 (+140/-185), 11.5 (+230/-320) | no order posted | | | | |
 
-  The user beats FanDuel on headline price, but after Kalshi's taker fee (about
-  1.7¢ near 50¢) they pay slightly more than FanDuel on every line. Rungs where the
-  over is a big favorite don't quote, because FanDuel's under carries too little vig.
+  The buyer beats FanDuel on headline price, but after Kalshi's taker fee (about
+  1.7¢ near 50¢) they pay slightly more than FanDuel on every line.
 
 **2¢ floor everywhere.** `min_edge` = 2¢ after fees is never overridden; volatility
 and ladder-model add-ons go on top. For the NFL markets (outside the pilot) this means

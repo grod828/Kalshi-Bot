@@ -202,8 +202,9 @@ class FanDuelPricingTests(unittest.TestCase):
 
 
 class CornersPilotTests(unittest.TestCase):
-    """Soccer total corners: resting YES (over) orders, fair from FanDuel's own over/under,
-    Kalshi under-buyers get FanDuel's under odds + 3 points, 2c floor."""
+    """Soccer total corners: we SELL the over with resting NO bids; Kalshi over-
+    buyers (YES) fill them at FanDuel's over odds + 3 points; fair from FanDuel's
+    own over/under; 2c floor."""
     T0 = 2_000_000.0
 
     def setUp(self):
@@ -224,7 +225,7 @@ class CornersPilotTests(unittest.TestCase):
 
     def test_pilot_defaults(self):
         self.assertEqual(config.PILOT_TYPES, ("corners",))
-        self.assertEqual(config.QUOTE_SIDE["corners"], "yes")
+        self.assertEqual(config.QUOTE_SIDE["corners"], "no")
         self.assertEqual(config.QUOTE_RULES["corners"]["improvement_odds"], 3)
         self.assertEqual(StratConfig().min_edge, 0.02)
         self.assertTrue(all("min_edge" not in r for r in config.QUOTE_RULES.values()))
@@ -233,24 +234,30 @@ class CornersPilotTests(unittest.TestCase):
         _, (fair, _, _) = self.run_pass(-115, -115)
         self.assertAlmostEqual(fair, 0.5)
 
-    def test_under_buyer_gets_fanduel_odds_plus_3(self):
-        _, (_, quotable, reason) = self.run_pass(-125, -125)   # FanDuel under -125
+    def test_over_buyer_gets_fanduel_over_odds_plus_3(self):
+        _, (_, quotable, reason) = self.run_pass(-125, -125)   # FanDuel over -125
         self.assertEqual(quotable, 1)
-        self.assertIn("quote YES 46c", reason)                # under-buyer pays 54c (-117)
-        under_paid = 1 - 0.46
-        self.assertLessEqual(under_paid, american_to_prob(-122) + 1e-9)   # at least -122
+        self.assertIn("quote NO 46c", reason)                 # over-buyer pays 54c (-117)
+        over_paid = 1 - 0.46
+        self.assertLessEqual(over_paid, american_to_prob(-122) + 1e-9)    # at least -122
         edge = float(reason.split("edge ")[1].split()[0])
         self.assertGreaterEqual(edge, 0.02)
 
-    def test_thin_under_does_not_quote(self):
-        _, (_, quotable, _) = self.run_pass(-320, 240)
+    def test_big_over_favorite_posts(self):
+        # -320 over: FanDuel's vig sits on the over -> NO 24c, over-buyer pays 76c (-317)
+        _, (_, quotable, reason) = self.run_pass(-320, 240)
+        self.assertEqual(quotable, 1)
+        self.assertIn("quote NO 24c", reason)
+
+    def test_longshot_over_does_not_post(self):
+        _, (_, quotable, _) = self.run_pass(230, -320)
         self.assertEqual(quotable, 0)
 
     def test_typical_line_quotes_at_3_points(self):
-        # -115/-115: user must get -112 or better (52.8c) -> our YES 48c, edge 2.0c
+        # -115/-115: over-buyer must get -112 or better (52.8c) -> our NO 48c, edge 2.0c
         _, (_, quotable, reason) = self.run_pass(-115, -115)
         self.assertEqual(quotable, 1)
-        self.assertIn("quote YES 48c", reason)
+        self.assertIn("quote NO 48c", reason)
 
     def test_one_sided_fanduel_line_skipped(self):
         st, row = self.run_pass(-115, None)
