@@ -1,6 +1,7 @@
 """Quote band computation (beat DK/FD + keep edge) and bankroll sizing."""
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 
 from fees import WORST_CASE, FeeSchedule
@@ -13,8 +14,9 @@ class Config:
     reserve_frac: float = 0.20        # never deployed
     event_risk_frac: float = 0.02     # max worst-case loss per event
     lines_per_event_hr: int = 4       # HR prop lines quoted per game
-    min_edge: float = 0.02            # keep >= 2c vs sharp fair
+    min_edge: float = 0.02            # keep >= 2c vs fair, after fees: the floor for EVERY market
     improvement: float = 0.01         # beat DK/FD by >= 1c
+    improvement_rel: float = 0.0      # ...and by this share of their price (0.03 = 3% better)
     depth_multiple: float = 3.0       # size <= 3x top-of-book depth
     hard_cap_contracts: int = 2000
     # Outlier guards: a huge apparent edge is more often OUR error (stale feed,
@@ -72,7 +74,8 @@ def compute_quote(
     fees: FeeSchedule | None = None,
 ) -> Quote | None:
     """One-way quote on `side`. Bidding YES at b fills a NO-buyer at (1-b);
-    that (1-b) must beat DK/FD's NO price by >= improvement. Symmetric for NO.
+    that (1-b) must beat DK/FD's NO price by >= improvement (cents) and by
+    improvement_rel (a share of that price). Symmetric for NO.
 
     sharp_spread: pricing.sharp_spread() of the books behind fair_p; above
     cfg.max_sharp_spread we don't trust fair_p and don't quote.
@@ -89,13 +92,14 @@ def compute_quote(
         retail = retail_best_no_price(dk_fd)
         if retail is None:
             return None
-        lo = 1 - retail + cfg.improvement   # counterparty does better than DK/FD
+        # counterparty pays at most retail x (1 - rel) - improvement: better than DK/FD
+        lo = 1 - retail * (1 - cfg.improvement_rel) + cfg.improvement
         hi = fair_p - cfg.min_edge          # we keep our edge
     else:
         retail = retail_best_yes_price(dk_fd)
         if retail is None:
             return None
-        lo = 1 - retail + cfg.improvement
+        lo = 1 - retail * (1 - cfg.improvement_rel) + cfg.improvement
         hi = (1 - fair_p) - cfg.min_edge
 
     fees = fees or cfg.fees
@@ -104,7 +108,10 @@ def compute_quote(
     def fee_at(c: int) -> float:
         return fees.per_contract(c / 100, cfg.fee_role)
 
-    lo_c, hi_c = max(1, round(lo * 100)), min(99, int(hi * 100))
+    # lo rounds UP so the counterparty's improvement over DK/FD is never shaved
+    # by rounding (round() could leave "3% better" at 2.8%); hi rounds down.
+    lo_c = max(1, math.ceil(lo * 100 - 1e-9))
+    hi_c = min(99, math.floor(hi * 100 + 1e-9))
     # Edge floor is net of fees: lower the top of the band until it clears.
     while hi_c >= lo_c and fair_side - hi_c / 100 - fee_at(hi_c) < cfg.min_edge - 1e-9:
         hi_c -= 1

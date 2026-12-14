@@ -5,8 +5,8 @@ with `python main.py` and `python run_phase1.py` — zero keys, zero installs.*
 
 ## What this is
 
-One-way maker on Kalshi sports lines. **Pilot: NFL first TD scorer and anytime TD,
-priced from FanDuel.** Also built: MLB player HRs, soccer corners ladders,
+One-way maker on Kalshi sports lines. **Pilot: soccer total corners, buying overs,
+priced from FanDuel.** Also built: MLB player HRs, NFL first TD and anytime TD,
 NFL rushing/receiving yardage ladders,
 **pre-game only** — all quotes pulled at game start, nothing in-play.
 Fair value = weighted no-vig consensus of Pinnacle/Circa/BookMaker. Quote only when
@@ -69,9 +69,11 @@ min_edge during the lineup-risk window (last 4h).
    spike (+50%), and otherwise add 1× ATR (trending, efficiency ratio ≥ 0.5) or 0.5×
    Bollinger half-width (ranging) to the required edge, capped at 3¢. Do you use
    volatility on pre-game props at all, and on which series (your fair, Kalshi mid)?
-9c. Pilot pricing: first TD and anytime TD use fair = FanDuel ÷ 1.05 and quote at
-   FanDuel's own price with a 0.5¢ edge floor. Is 5% the right juice to assume for
-   these markets, and does matching FanDuel's price get filled on Kalshi?
+9c. Pilot pricing (soccer total corners): we buy overs. Fair value is FanDuel's own
+   over/under with the vig removed, the Kalshi under-buyer must pay 3% less than
+   FanDuel's under, and we keep a 2¢ floor. Only FanDuel's vig on the under is left
+   to split, so big over favorites rarely quote. Is FanDuel a good enough fair source
+   for corners, and does "3% better than FanDuel" get filled on Kalshi?
 10. Pre-game adverse selection = mostly lineup/injury news. MLB lineups drop 2–4h
     before first pitch — do you pause HR quotes until lineups confirm, widen edge
     in that window (we default +1¢), or just eat it?

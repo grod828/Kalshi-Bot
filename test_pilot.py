@@ -151,15 +151,21 @@ class FanDuelPricingTests(unittest.TestCase):
         self.assertAlmostEqual(fair, american_to_prob(125) / 1.05)
 
     def test_quotes_at_fanduels_price(self):
-        _, (_, quotable, reason) = self.run_pass(125)   # FanDuel 44.4%
+        _, (_, quotable, reason) = self.run_pass(-150)   # FanDuel 60%
         self.assertEqual(quotable, 1)
-        self.assertIn("quote NO 56c", reason)            # Kalshi buyer pays 44c
+        self.assertIn("quote NO 40c", reason)            # Kalshi buyer pays 60c
         edge = float(reason.split("edge ")[1].split()[0])
-        self.assertGreaterEqual(edge, config.FD_QUOTE_RULE["min_edge"])
+        self.assertGreaterEqual(edge, StratConfig().min_edge)
+
+    def test_two_cent_floor_refuses_thin_lines(self):
+        # +125 (44.4%): FanDuel's 5% juice is only ~2.1c, minus rounding -> under 2c
+        _, (_, quotable, reason) = self.run_pass(125)
+        self.assertEqual(quotable, 0)
+        self.assertIn("band empty", reason)
 
     def test_draftkings_is_not_the_anchor(self):
-        _, (_, _, reason) = self.run_pass(125, dk_odds=150)
-        self.assertIn("quote NO 56c", reason)
+        _, (_, _, reason) = self.run_pass(-150, dk_odds=-120)
+        self.assertIn("quote NO 40c", reason)
 
     def test_no_or_stale_fanduel_not_priced(self):
         st, row = self.run_pass(fd_odds=None)
@@ -183,7 +189,7 @@ class FanDuelPricingTests(unittest.TestCase):
         self.assertIn("volatility spike: pulled", st["skipped"])
 
     def test_trend_widens_the_required_edge(self):
-        odds = [125, 120, 115, 110, 105, 100, -105, -110]      # FanDuel drifting shorter
+        odds = [-200, -214, -229, -243, -257, -271, -286, -300]   # FanDuel drifting shorter
         for i, o in enumerate(odds):
             st, (_, _, reason) = self.run_pass(o, ts=self.T0 + i * BAR)
         regime, extra = self.con.execute(
@@ -192,7 +198,63 @@ class FanDuelPricingTests(unittest.TestCase):
         self.assertGreater(extra, 0)
         self.assertIn("quote NO", reason)
         edge = float(reason.split("edge ")[1].split()[0])
-        self.assertGreaterEqual(edge, config.FD_QUOTE_RULE["min_edge"] + extra - 1e-9)
+        self.assertGreaterEqual(edge, StratConfig().min_edge + extra - 1e-9)
+
+
+class CornersPilotTests(unittest.TestCase):
+    """Soccer total corners: buy overs, fair from FanDuel's own over/under,
+    Kalshi under-buyers pay >= 3% less than FanDuel's under, 2c floor."""
+    T0 = 2_000_000.0
+
+    def setUp(self):
+        self.con = sqlite3.connect(":memory:")
+        self.con.executescript(audit.SCHEMA)
+        self.kalshi = {"KXEPLCORNERS-26DEC14MCIFUL-10":
+                       MarketKey("corners", "Manchester City vs Fulham", 9.5, "2026-12-14",
+                                 event_id="KXEPLCORNERS-26DEC14MCIFUL")}
+        self.vendor = {"v": MarketKey("corners", "Fulham @ Man City", 9.5, "2026-12-14", event_id="E")}
+
+    def run_pass(self, over, under):
+        books = {"v": {"fanduel": BookQuote("fanduel", over, under, ts=self.T0)}}
+        maps = match_markets(self.kalshi, self.vendor, overrides={})
+        st = audit.run_audit_pass(maps, self.kalshi, books, StratConfig(), self.con,
+                                  fees_by_ticker={t: NO_MAKER_FEE for t in self.kalshi},
+                                  vendor_markets=self.vendor, ts=self.T0)["corners"]
+        return st, self.con.execute("SELECT fair, quotable, reason FROM band_log").fetchone()
+
+    def test_pilot_defaults(self):
+        self.assertEqual(config.PILOT_TYPES, ("corners",))
+        self.assertEqual(config.QUOTE_SIDE["corners"], "yes")
+        self.assertEqual(config.QUOTE_RULES["corners"]["improvement_rel"], 0.03)
+        self.assertEqual(StratConfig().min_edge, 0.02)
+        self.assertTrue(all("min_edge" not in r for r in config.QUOTE_RULES.values()))
+
+    def test_fair_is_fanduel_two_sided_devig(self):
+        _, (fair, _, _) = self.run_pass(-115, -115)
+        self.assertAlmostEqual(fair, 0.5)
+
+    def test_buys_over_and_under_buyer_beats_fanduel_by_3pct(self):
+        _, (_, quotable, reason) = self.run_pass(-125, -125)   # wide line: under 55.6c
+        self.assertEqual(quotable, 1)
+        self.assertIn("quote YES 47c", reason)                # under-buyer pays 53c
+        under_paid = 1 - 0.47
+        self.assertLessEqual(under_paid, american_to_prob(-125) * 0.97 + 1e-9)
+        edge = float(reason.split("edge ")[1].split()[0])
+        self.assertGreaterEqual(edge, 0.02)
+
+    def test_thin_under_does_not_quote(self):
+        _, (_, quotable, _) = self.run_pass(-320, 240)
+        self.assertEqual(quotable, 0)
+
+    def test_typical_line_does_not_clear_3pct_plus_2c(self):
+        # -115/-115: FanDuel's under vig is 3.5c; 3% of 53.5c (1.6c) + our 2c needs more
+        _, (_, quotable, _) = self.run_pass(-115, -115)
+        self.assertEqual(quotable, 0)
+
+    def test_one_sided_fanduel_line_skipped(self):
+        st, row = self.run_pass(-115, None)
+        self.assertIsNone(row)
+        self.assertIn("FanDuel has only one side at this line", st["skipped"])
 
 
 class RefreshLoopTests(unittest.TestCase):

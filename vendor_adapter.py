@@ -78,11 +78,17 @@ class MockVendorAdapter:
             "v-hr-judge": q(205, -245),
             "v-hr-ohtani": q(240, -290),
             "v-hr-acuna": q(320, -380),
-            "v-corn-7.5": q(-280, 230),
-            "v-corn-8.5": q(-160, 135),
-            "v-corn-9.5": q(105, -125),
-            "v-corn-10.5": q(175, -210),
-            "v-corn-11.5": q(270, -330),
+            # corners: FanDuel two-sided over/under per rung (the pilot prices
+            # from these); sharps kept for the non-pilot path
+            **{f"v-corn-{line}": {**q(sy, sn),
+                                  "fanduel": BookQuote("fanduel", fo, fu),
+                                  "draftkings": BookQuote("draftkings", do, du)}
+               for line, (sy, sn), (fo, fu), (do, du) in (
+                   (7.5, (-280, 230), (-320, 240), (-300, 230)),
+                   (8.5, (-160, 135), (-175, 135), (-170, 130)),
+                   (9.5, (105, -125), (-115, -115), (-110, -120)),
+                   (10.5, (175, -210), (140, -185), (145, -190)),
+                   (11.5, (270, -330), (230, -320), (240, -330)))},
             # main line ~50/50 at the sharps
             "v-rush-jtaylor-62.5": {
                 "pinnacle": BookQuote("pinnacle", -112, -108),

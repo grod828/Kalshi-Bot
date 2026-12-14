@@ -94,15 +94,23 @@ def _ladder_inputs(kmk: MarketKey, vendor_id: str, vendor_markets: dict,
             config.LADDER_MODEL_EXTRA_EDGE, "")
 
 
-def _fanduel_inputs(books: dict[str, BookQuote], now: float):
-    """Pilot pricing: fair = FanDuel's implied probability / (1 + assumed juice),
-    and FanDuel is also the price Kalshi buyers are compared against.
+def _fanduel_inputs(books: dict[str, BookQuote], now: float, two_sided: bool = False):
+    """Fair value from FanDuel, which is also the price Kalshi users are compared
+    against. two_sided (corners): FanDuel's own over/under, vig removed; a line
+    without both sides is skipped (the under is also what our YES bid must beat).
+    Otherwise: FanDuel's yes price / (1 + assumed juice).
     Returns (fair, retail, skip_reason)."""
     fd = books.get("fanduel")
-    if fd is None or fd.yes_american is None:
+    if fd is None or (fd.yes_american is None and fd.no_american is None):
         return None, [], "no FanDuel price"
     if now - fd.ts > config.MAX_QUOTE_AGE_S:
         return None, [], "stale FanDuel price"
+    if two_sided:
+        if not fd.two_sided:
+            return None, [], "FanDuel has only one side at this line"
+        return fd.fair_yes(), [fd], ""
+    if fd.yes_american is None:
+        return None, [], "no FanDuel price"
     return american_to_prob(fd.yes_american) / (1 + config.FD_ASSUMED_JUICE), [fd], ""
 
 
@@ -199,11 +207,12 @@ def run_audit_pass(
         if m.status == "fuzzy":
             st["fuzzy"] += 1
 
-        extra, skip, budget, line_cfg = 0.0, "", line_budget, strat
+        extra, skip, budget = 0.0, "", line_budget
+        line_cfg = dataclasses.replace(strat, **config.QUOTE_RULES.get(mtype, {}))
         if mtype in config.FAIR_FROM_FANDUEL:
-            fair, retail, skip = _fanduel_inputs(vendor_quotes.get(m.vendor_id, {}), ts)
+            fair, retail, skip = _fanduel_inputs(vendor_quotes.get(m.vendor_id, {}), ts,
+                                                 two_sided=mtype in config.FD_TWO_SIDED)
             spread = None
-            line_cfg = dataclasses.replace(strat, **config.FD_QUOTE_RULE)
             if mtype in config.FIELD_TYPES:
                 budget = field_budget
         elif mtype in config.LADDER_TYPES and vendor_markets is not None:

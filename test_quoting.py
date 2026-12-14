@@ -69,5 +69,14 @@ class GuardTests(unittest.TestCase):
         self.assertIsNotNone(consensus_fair(qs))
 
 
+class RoundingTests(unittest.TestCase):
+    def test_improvement_is_never_shaved_by_rounding(self):
+        # FanDuel under 53.49c, must be 3% better -> under-buyer pays <= 51.88c,
+        # so our YES bid must be >= 48.12c -> 49c, not 48c
+        fd = [BookQuote("fanduel", -115, -115)]
+        q = compute_quote(0.53, fd, "yes", 250, Config(improvement=0, improvement_rel=0.03))
+        self.assertEqual(q.price_cents, 49)
+
+
 if __name__ == "__main__":
     unittest.main()
