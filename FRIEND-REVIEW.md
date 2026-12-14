@@ -5,7 +5,7 @@ with `python main.py` and `python run_phase1.py` — zero keys, zero installs.*
 
 ## What this is
 
-One-way maker on Kalshi sports lines. **Pilot: soccer total corners, buying overs,
+One-way maker on Kalshi sports lines. **Pilot: soccer total corners, resting limit orders on the over,
 priced from FanDuel.** Also built: MLB player HRs, NFL first TD and anytime TD,
 NFL rushing/receiving yardage ladders,
 **pre-game only** — all quotes pulled at game start, nothing in-play.
@@ -69,7 +69,8 @@ min_edge during the lineup-risk window (last 4h).
    spike (+50%), and otherwise add 1× ATR (trending, efficiency ratio ≥ 0.5) or 0.5×
    Bollinger half-width (ranging) to the required edge, capped at 3¢. Do you use
    volatility on pre-game props at all, and on which series (your fair, Kalshi mid)?
-9c. Pilot pricing (soccer total corners): we buy overs. Fair value is FanDuel's own
+9c. Pilot pricing (soccer total corners): we post resting limit orders on the over
+   (YES bids) and wait for Kalshi users taking the under to fill them. Fair value is FanDuel's own
    over/under with the vig removed; the Kalshi under-buyer gets FanDuel's under odds
    + 3 points (FanDuel +100 -> they get +103, we hold -103); we keep a 2¢ floor.
    About half of typical rungs quote, at 2-4.5¢ edge. After Kalshi's taker fee the

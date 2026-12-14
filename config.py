@@ -25,8 +25,9 @@ ALL_SERIES = {
     "nfl_first_td": ["KXNFLFIRSTTD"], # first TD scorer: one market per player/D-ST/No TD
     "nfl_attd": ["KXNFLTD"],          # anytime TD: "Nico Collins: 1+ touchdowns" (1+ only)
 }
-# The pilot (Dec 2026): soccer total corners only (we buy overs; Kalshi users
-# get the unders). KALSHI_MARKET_SET=all brings back the NFL markets and MLB HR.
+# The pilot (Dec 2026): soccer total corners only: resting limit orders on the
+# over (YES bids) that Kalshi under-buyers fill; we never take liquidity.
+# KALSHI_MARKET_SET=all brings back the NFL markets and MLB HR.
 PILOT_TYPES = ("corners",)
 KALSHI_MARKET_SET = os.getenv("KALSHI_MARKET_SET", "pilot")      # "pilot" | "all"
 KALSHI_SERIES = (ALL_SERIES if KALSHI_MARKET_SET == "all"

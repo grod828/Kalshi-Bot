@@ -98,8 +98,9 @@ By default (`KALSHI_MARKET_SET=pilot`) the bot scans only soccer total corners (
 `KX…CORNERS`: EPL, Champions League, La Liga, Serie A, Bundesliga, Ligue 1).
 `KALSHI_MARKET_SET=all` brings back the NFL markets and MLB HR.
 
-- **Side:** we **buy overs** (bid YES on "9+ total corners"); Kalshi users who want the
-  under fill us by buying NO.
+- **Side:** we post **resting limit orders on the over** (YES bids on "9+ total
+  corners") and never take liquidity; Kalshi users who want the under fill them by
+  buying NO.
 - **Fair value:** FanDuel's own over/under at that line with the vig removed
   (`FD_TWO_SIDED`). A line where FanDuel shows only one side isn't priced. Our vendor
   has no sharp-book corners prices, so this replaces the sharp consensus.

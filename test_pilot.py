@@ -202,7 +202,7 @@ class FanDuelPricingTests(unittest.TestCase):
 
 
 class CornersPilotTests(unittest.TestCase):
-    """Soccer total corners: buy overs, fair from FanDuel's own over/under,
+    """Soccer total corners: resting YES (over) orders, fair from FanDuel's own over/under,
     Kalshi under-buyers get FanDuel's under odds + 3 points, 2c floor."""
     T0 = 2_000_000.0
 
