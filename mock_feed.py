@@ -49,7 +49,7 @@ HR_PROPS = {
 CORNERS_LADDER = {
     "event": "ARS vs CHE total corners",
     "ticker_fmt": "KXEPL-ARSCHE-CORN-{line}",
-    "side": "yes",  # we one-way bid the OVERs
+    "side": "no",   # we sell the OVERs: resting NO bids, filled by over-buyers
     "rungs": {
         7.5: {
             "sharps": [
@@ -57,8 +57,8 @@ CORNERS_LADDER = {
                 BookQuote("circa",     -270, +225),
                 BookQuote("bookmaker", -285, +235),
             ],
-            "dk_fd": [BookQuote("draftkings", -250, +195),
-                      BookQuote("fanduel",    -255, +200)],
+            "dk_fd": [BookQuote("draftkings", -340, +250),   # retail shades overs
+                      BookQuote("fanduel",    -335, +245)],
         },
         8.5: {
             "sharps": [
@@ -68,8 +68,8 @@ CORNERS_LADDER = {
                 # and the sharp-disagreement guard declines this rung
                 BookQuote("bookmaker", -190, +160),
             ],
-            "dk_fd": [BookQuote("draftkings", -140, +110),
-                      BookQuote("fanduel",    -145, +115)],
+            "dk_fd": [BookQuote("draftkings", -200, +155),
+                      BookQuote("fanduel",    -195, +150)],
         },
         9.5: {
             "sharps": [
@@ -77,8 +77,8 @@ CORNERS_LADDER = {
                 BookQuote("circa",     +110, -130),
                 BookQuote("bookmaker", +100, -120),
             ],
-            "dk_fd": [BookQuote("draftkings", +120, -145),
-                      BookQuote("fanduel",    +118, -142)],
+            "dk_fd": [BookQuote("draftkings", -110, -120),
+                      BookQuote("fanduel",    -105, -125)],
         },
         10.5: {
             "sharps": [
@@ -86,8 +86,8 @@ CORNERS_LADDER = {
                 BookQuote("circa",     +180, -215),
                 BookQuote("bookmaker", +170, -205),
             ],
-            "dk_fd": [BookQuote("draftkings", +195, -240),
-                      BookQuote("fanduel",    +200, -245)],
+            "dk_fd": [BookQuote("draftkings", +155, -200),
+                      BookQuote("fanduel",    +160, -210)],
         },
         11.5: {
             "sharps": [
@@ -95,8 +95,8 @@ CORNERS_LADDER = {
                 BookQuote("circa",     +280, -340),
                 BookQuote("bookmaker", +265, -325),
             ],
-            "dk_fd": [BookQuote("draftkings", +290, -360),
-                      BookQuote("fanduel",    +295, -365)],
+            "dk_fd": [BookQuote("draftkings", +230, -300),
+                      BookQuote("fanduel",    +240, -310)],
         },
     },
 }

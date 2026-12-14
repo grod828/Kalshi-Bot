@@ -5,11 +5,27 @@ import time
 from dataclasses import dataclass, field
 
 
-def american_to_prob(odds: int) -> float:
+def american_to_prob(odds: float) -> float:
     """American odds -> implied probability (with vig)."""
     if odds < 0:
         return -odds / (-odds + 100)
     return 100 / (odds + 100)
+
+
+def prob_to_american(p: float) -> float:
+    """Implied probability -> American odds (unrounded): 0.5 -> +100, 0.6 -> -150."""
+    return -100 * p / (1 - p) if p > 0.5 else 100 * (1 - p) / p
+
+
+def improve_odds(p: float, points: float) -> float:
+    """The probability price of odds `points` American-odds points BETTER for the
+    bettor than p: +100 -> +103, -150 -> -147, -101 -> +102 (the scale skips the
+    gap between -100 and +100). Lower probability = better price for them."""
+    a = prob_to_american(p)
+    s = a - 100 if a >= 100 else a + 100          # continuous: -101 -> -1, +100 -> 0
+    s += points
+    a2 = 100 + s if s >= 0 else s - 100
+    return american_to_prob(a2) if abs(a2) >= 100 else 0.5
 
 
 def devig_multiplicative(p_yes: float, p_no: float) -> float:

@@ -69,5 +69,27 @@ class GuardTests(unittest.TestCase):
         self.assertIsNotNone(consensus_fair(qs))
 
 
+class OddsPointTests(unittest.TestCase):
+    def test_improve_odds(self):
+        from pricing import american_to_prob as a, improve_odds, prob_to_american as p2a
+        for start, want in ((100, 103), (-150, -147), (-101, 102), (240, 243), (-115, -112)):
+            self.assertAlmostEqual(p2a(improve_odds(a(start), 3)), want, places=6)
+
+    def test_fanduel_plus_100_gives_user_at_least_plus_103(self):
+        # FanDuel under +100 (50c): user must pay <= 49.26c (+103) -> our YES >= 50.74c -> 51c
+        fd = [BookQuote("fanduel", -130, 100)]
+        q = compute_quote(0.55, fd, "yes", 250, Config(improvement=0, improvement_odds=3))
+        self.assertEqual(q.price_cents, 51)
+
+
+class RoundingTests(unittest.TestCase):
+    def test_improvement_is_never_shaved_by_rounding(self):
+        # FanDuel under 53.49c, must be 3% better -> under-buyer pays <= 51.88c,
+        # so our YES bid must be >= 48.12c -> 49c, not 48c
+        fd = [BookQuote("fanduel", -115, -115)]
+        q = compute_quote(0.53, fd, "yes", 250, Config(improvement=0, improvement_rel=0.03))
+        self.assertEqual(q.price_cents, 49)
+
+
 if __name__ == "__main__":
     unittest.main()

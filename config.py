@@ -25,26 +25,41 @@ ALL_SERIES = {
     "nfl_first_td": ["KXNFLFIRSTTD"], # first TD scorer: one market per player/D-ST/No TD
     "nfl_attd": ["KXNFLTD"],          # anytime TD: "Nico Collins: 1+ touchdowns" (1+ only)
 }
-# The pilot (Dec 2026): NFL first TD scorer + anytime TD only. KALSHI_MARKET_SET=all
-# brings back yardage ladders, MLB HR and corners.
-PILOT_TYPES = ("nfl_first_td", "nfl_attd")
+# The pilot (Dec 2026): soccer total corners only: we SELL the over with resting
+# NO bids on "9+ corners"; Kalshi users buying the over (YES) fill them. We win
+# if it goes under, and never take liquidity.
+# KALSHI_MARKET_SET=all brings back the NFL markets and MLB HR.
+PILOT_TYPES = ("corners",)
 KALSHI_MARKET_SET = os.getenv("KALSHI_MARKET_SET", "pilot")      # "pilot" | "all"
 KALSHI_SERIES = (ALL_SERIES if KALSHI_MARKET_SET == "all"
                  else {t: ALL_SERIES[t] for t in PILOT_TYPES})
 
 # Which side we bid, per market type (one-way). Yardage: we sell the
 # milestone overs retail likes (bid NO), like holding "under 40 yards".
-QUOTE_SIDE = {"mlb_hr": "yes", "corners": "yes",
+QUOTE_SIDE = {"mlb_hr": "yes", "corners": "no",
               "nfl_rush_yds": "no", "nfl_rec_yds": "no", "nfl_first_td": "no",
               "nfl_attd": "no"}
 
-# ---- FanDuel-priced markets (the pilot) ----
-# Fair value = FanDuel's implied probability / (1 + assumed juice), instead of
-# the sharp consensus. Quote rule: Kalshi buyers pay FanDuel's own price
-# (improvement 0) and we keep at least min_edge after fees (+ volatility).
-FAIR_FROM_FANDUEL = {"nfl_first_td", "nfl_attd"}
+# ---- FanDuel-priced markets ----
+# Fair value from FanDuel instead of the sharp consensus:
+#   FD_TWO_SIDED types: FanDuel's own over/under at that line, vig removed
+#                       (corners; a line without both sides is not priced)
+#   others:             FanDuel's yes price / (1 + FD_ASSUMED_JUICE)
+FAIR_FROM_FANDUEL = {"nfl_first_td", "nfl_attd", "corners"}
+FD_TWO_SIDED = {"corners"}
 FD_ASSUMED_JUICE = 0.05
-FD_QUOTE_RULE = {"improvement": 0.0, "min_edge": 0.005}
+# Quote rule overrides per market type (quoting.Config fields). The 2c min_edge
+# floor is NOT overridden anywhere: it applies to every market.
+#   improvement       cents the Kalshi counterparty must beat FanDuel by
+#   improvement_rel   share of FanDuel's price they must beat it by
+#   improvement_odds  American-odds points they must beat it by (3: +100 -> +103)
+QUOTE_RULES = {
+    "nfl_first_td": {"improvement": 0.0},
+    "nfl_attd": {"improvement": 0.0},
+    # corners: the Kalshi over-buyer gets FanDuel's OVER odds + 3 points
+    # (FanDuel over +100 -> they get +103; we hold the under/NO at -103)
+    "corners": {"improvement": 0.0, "improvement_odds": 3},
+}
 
 # ---- Field markets: exactly one outcome wins (first TD scorer) ----
 FIELD_TYPES = {"nfl_first_td"}

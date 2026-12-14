@@ -40,7 +40,7 @@ for ticker, m in HR_PROPS.items():
 
 # ---------- Corners ladder: one-way YES (over) bids, single risk bucket ----------
 print("\n" + "=" * 70)
-print(f"SOCCER CORNERS LADDER  ({CORNERS_LADDER['event']})  (one-way: bidding OVERs)")
+print(f"SOCCER CORNERS LADDER  ({CORNERS_LADDER['event']})  (one-way: selling OVERs with NO bids)")
 print("=" * 70)
 rungs = [(line, r["sharps"]) for line, r in CORNERS_LADDER["rungs"].items()]
 fairs, flagged = ladder_fair(rungs)

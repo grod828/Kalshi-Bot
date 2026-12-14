@@ -71,6 +71,8 @@ Part 2, for every sport: the quote band is non-empty on ≥ 30% of priced lines.
 - A game counts once per period, however many passes or series saw it. The NFL
   rushing and receiving markets for the same game are one game.
 - The mock fixture is tiny, so `python run_phase1.py` reads FAIL for every sport by design.
+Mock markets carry no fee data, so they assume the worst-case maker fee and quote fewer
+corners rungs than live markets would.
 
 ### NFL yardage ladders (`ladders.py`)
 
@@ -90,21 +92,43 @@ Kalshi lists about 10 rungs per player (`KXNFLRSHYDS`, `KXNFLRECYDS`: "Jonathan 
   player's ladder (status `model`).
 - **Fees:** both series are plain `quadratic`, so resting orders pay nothing.
 
-### The pilot: NFL first TD + anytime TD, priced from FanDuel
+### The pilot: soccer total corners, priced from FanDuel
 
-By default (`KALSHI_MARKET_SET=pilot`) the bot scans only first TD scorer (`KXNFLFIRSTTD`)
-and anytime TD (`KXNFLTD`, "Nico Collins: 1+ touchdowns"; 2+ markets skipped).
-`KALSHI_MARKET_SET=all` brings back yardage, MLB HR and corners.
+By default (`KALSHI_MARKET_SET=pilot`) the bot scans only soccer total corners (Kalshi
+`KX…CORNERS`: EPL, Champions League, La Liga, Serie A, Bundesliga, Ligue 1).
+`KALSHI_MARKET_SET=all` brings back the NFL markets and MLB HR.
 
-- **Fair value = FanDuel's implied probability ÷ 1.05** (`FD_ASSUMED_JUICE`), not the
-  sharp consensus (`FAIR_FROM_FANDUEL`). FanDuel quotes both markets yes-only.
-- **Quote rule** (`FD_QUOTE_RULE`): bid NO so a Kalshi buyer pays FanDuel's own price
-  (no 1¢ improvement), keeping at least 0.5¢ edge after fees, plus the volatility
-  add-on below. Example: FanDuel +125 (44.4%) → fair 42.3% → NO 56¢, edge ≈ 2¢.
-  Longshots past about +900 don't clear the floor.
-- FanDuel's price must be fresh (120 s); DraftKings is ignored for these markets.
-- The sharp whole-field devig for first TD (below) is still there: it's what runs
-  if `nfl_first_td` is taken out of `FAIR_FROM_FANDUEL`.
+- **Side:** we **sell the over**: resting limit orders to buy **NO** on "9+ total
+  corners". Kalshi users buying the over (YES) fill them, and we win if the game goes
+  under. We never take liquidity.
+- **Fair value:** FanDuel's own over/under at that line with the vig removed
+  (`FD_TWO_SIDED`). A line where FanDuel shows only one side isn't priced. Our vendor
+  has no sharp-book corners prices, so this replaces the sharp consensus.
+- **Quote rule** (`QUOTE_RULES["corners"]`): the Kalshi over-buyer gets **FanDuel's over
+  odds + 3 points** (`improvement_odds`): FanDuel over +100 → they get +103. We keep at
+  least **2¢** edge after fees. Kalshi trades in whole cents and our bid rounds in the
+  buyer's favor, so near even money they often get a bit more (-108 rather than -112).
+- **Results on sample lines** (no maker fee on corners): 6 of 9 post an order, at
+  2.0–4.0¢ edge. Low rungs, where the over is a big favorite, post most easily, because
+  FanDuel's vig sits on the over there. Longshot overs (high rungs) don't post.
+
+| Line (FD over/under) | Over-buyer pays if filled | Better than FD | Buyer after Kalshi taker fee | Our resting order | Our edge if filled |
+|---|---|---|---|---|---|
+| 7.5 (-320/+240) | 76¢ (-317) | 0.2¢ | 77.3¢ vs FD 76.2¢ | NO 24¢ | 3.9¢ |
+| 8.5 (-175/+135) | 63¢ (-170) | 0.6¢ | 64.6¢ vs FD 63.6¢ | NO 37¢ | 3.1¢ |
+| 8.5 (-200/+150) | 66¢ (-194) | 0.7¢ | 67.6¢ vs FD 66.7¢ | NO 34¢ | 3.5¢ |
+| 9.5 (-115/-115) | 52¢ (-108) | 1.5¢ | 53.7¢ vs FD 53.5¢ | NO 48¢ | 2.0¢ |
+| 10.5 (-110/-120) | 51¢ (-104) | 1.4¢ | 52.7¢ vs FD 52.4¢ | NO 49¢ | 2.0¢ |
+| 9.5 (-125/-125), wide | 54¢ (-117) | 1.6¢ | 55.7¢ vs FD 55.6¢ | NO 46¢ | 4.0¢ |
+| 9.5 (-130/+100), 10.5 (+140/-185), 11.5 (+230/-320) | no order posted | | | | |
+
+  The buyer beats FanDuel on headline price, but after Kalshi's taker fee (about
+  1.7¢ near 50¢) they pay slightly more than FanDuel on every line.
+
+**2¢ floor everywhere.** `min_edge` = 2¢ after fees is never overridden; volatility
+and ladder-model add-ons go on top. For the NFL markets (outside the pilot) this means
+first TD and anytime TD priced at FanDuel ÷ 1.05 only quote when FanDuel's price is
+around 45% or higher.
 
 ### Volatility (`volatility.py`)
 
