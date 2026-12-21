@@ -83,6 +83,9 @@ LADDER_MODEL_EXTRA_EDGE = 0.01   # +1c min_edge on rungs priced by the model
 # ---- Odds vendor ----
 VENDOR = os.getenv("ODDS_VENDOR", "mock")               # "mock" | "sportsgameodds"
 VENDOR_API_KEY = os.getenv("ODDS_VENDOR_KEY", "")
+# SportsGameOdds base URL. Point it at a local mock (e.g. Prism serving the spec
+# from SportsGameOdds' Python SDK, http://127.0.0.1:4010) to test without a key.
+SGO_BASE_URL = os.getenv("SGO_BASE_URL", "https://api.sportsgameodds.com/v2")
 SHARP_BOOKS = ["pinnacle", "circa", "bookmaker"]
 RETAIL_BOOKS = ["draftkings", "fanduel"]
 MAX_QUOTE_AGE_S = 120

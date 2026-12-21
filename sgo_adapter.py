@@ -35,7 +35,10 @@ from kalshi_markets import _get
 from mapping import MarketKey, kalshi_game_date
 from pricing import BookQuote
 
-BASE = "https://api.sportsgameodds.com/v2"
+# Request names follow SportsGameOdds' OpenAPI spec (v2.0.0, shipped in their
+# Python SDK: github.com/SportsGameOdds/sports-odds-api-python, scripts/mock):
+# oddID + includeOpposingOdds. Some doc pages say oddIDs/includeOpposingOddIDs,
+# which the spec doesn't define. Check with: python tools/sgo_spec.py --check
 # SGO bookmakerID -> the book names used in config.SHARP_BOOKS / RETAIL_BOOKS
 BOOK_MAP = {"bookmakereu": "bookmaker"}
 SGO_BOOK = {v: k for k, v in BOOK_MAP.items()}
@@ -60,6 +63,24 @@ STAT_TYPE = {
     ("cornerKicks", "ou"): "corners",
 }
 YES_SIDES, NO_SIDES = {"yes", "over"}, {"no", "under"}
+
+# What this adapter relies on in SGO's API, checked against the OpenAPI spec by
+# tools/sgo_spec.py --check. Keep in step with events() and parse_events().
+REQUEST_PARAMS = ("leagueID", "oddsAvailable", "started", "oddID", "includeOpposingOdds",
+                  "bookmakerID", "includeAltLines", "limit", "cursor")
+RESPONSE_FIELDS = (            # path inside one event; {} = any key, [] = any item
+    ("eventID",), ("status", "startsAt"), ("status", "started"), ("status", "cancelled"),
+    ("teams", "home", "names", "long"), ("teams", "away", "names", "long"),
+    ("players", "{}", "name"),
+    ("odds", "{}", "statID"), ("odds", "{}", "statEntityID"), ("odds", "{}", "periodID"),
+    ("odds", "{}", "betTypeID"), ("odds", "{}", "sideID"), ("odds", "{}", "started"),
+    ("odds", "{}", "byBookmaker", "{}", "odds"),
+    ("odds", "{}", "byBookmaker", "{}", "overUnder"),
+    ("odds", "{}", "byBookmaker", "{}", "available"),
+    ("odds", "{}", "byBookmaker", "{}", "altLines", "[]", "odds"),
+    ("odds", "{}", "byBookmaker", "{}", "altLines", "[]", "overUnder"),
+    ("odds", "{}", "byBookmaker", "{}", "altLines", "[]", "available"),
+)
 
 
 def _american(s) -> int | None:
@@ -160,16 +181,17 @@ class SportsGameOddsAdapter:
     def events(self, league: str, odd_ids: list[str]) -> list[dict]:
         wanted = sorted({SGO_BOOK.get(b, b) for b in config.SHARP_BOOKS + config.RETAIL_BOOKS})
         params = {"leagueID": league, "oddsAvailable": "true", "started": "false",
-                  "oddIDs": ",".join(odd_ids), "includeOpposingOddIDs": "true",
+                  "oddID": ",".join(odd_ids), "includeOpposingOdds": "true",
                   "bookmakerID": ",".join(wanted), "limit": self.limit}
         if any(o.split("-")[3] == "ou" for o in odd_ids):
             params["includeAltLines"] = "true"          # ladders + corners need alternates
+        assert set(params) <= set(REQUEST_PARAMS), "add new params to REQUEST_PARAMS"
         headers = {"x-api-key": self.api_key} if self.api_key else {}
         out, cursor = [], ""
         while True:
             q = dict(params, **({"cursor": cursor} if cursor else {}))
             try:
-                data = _get(f"{BASE}/events?{urllib.parse.urlencode(q)}", headers=headers)
+                data = _get(f"{config.SGO_BASE_URL}/events?{urllib.parse.urlencode(q)}", headers=headers)
             except urllib.error.HTTPError as e:
                 if e.code in (401, 403):
                     raise RuntimeError(

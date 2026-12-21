@@ -1,0 +1,519 @@
+{
+ "_source": "Trimmed from the EventsExample-Future and EventsExample-PastMatch examples in SportsGameOdds' OpenAPI spec v2.0.0, embedded in scripts/mock of github.com/SportsGameOdds/sports-odds-api-python (main, Nov 2026), Apache License 2.0. Kept: total points and total touchdowns over/under, for fanduel/draftkings/pinnacle; everything else removed.",
+ "events": [
+  {
+   "_example": "EventsExample-Future",
+   "eventID": "YlZBEbhTgV80ZeTIIyqm",
+   "leagueID": "NFL",
+   "teams": {
+    "home": {
+     "names": {
+      "long": "Houston Texans",
+      "medium": "Texans",
+      "short": "HOU",
+      "location": "Houston"
+     }
+    },
+    "away": {
+     "names": {
+      "long": "Indianapolis Colts",
+      "medium": "Colts",
+      "short": "IND",
+      "location": "Indianapolis"
+     }
+    }
+   },
+   "status": {
+    "startsAt": "2026-11-20T01:15:00.000Z",
+    "started": false,
+    "cancelled": false,
+    "ended": false
+   },
+   "odds": {
+    "points-all-game-ou-under": {
+     "oddID": "points-all-game-ou-under",
+     "statID": "points",
+     "statEntityID": "all",
+     "periodID": "game",
+     "betTypeID": "ou",
+     "sideID": "under",
+     "started": false,
+     "byBookmaker": {
+      "draftkings": {
+       "odds": "-116",
+       "overUnder": "44.5",
+       "lastUpdatedAt": "2026-11-19T23:21:03.891Z",
+       "available": true,
+       "deeplink": "https://sportsbook.draftkings.com/event/34118011?outcomes=0OU84695444U4450_3"
+      },
+      "fanduel": {
+       "lastUpdatedAt": "2026-11-19T23:21:10.171Z",
+       "available": true,
+       "odds": "-120",
+       "overUnder": "44.5",
+       "deeplink": "https://sportsbook.fanduel.com/addToBetslip?marketId=42.625840167&selectionId=12194311"
+      },
+      "pinnacle": {
+       "lastUpdatedAt": "2026-11-19T23:21:14.121Z",
+       "available": true,
+       "odds": "-103",
+       "overUnder": "44"
+      }
+     }
+    },
+    "points-all-game-ou-over": {
+     "oddID": "points-all-game-ou-over",
+     "statID": "points",
+     "statEntityID": "all",
+     "periodID": "game",
+     "betTypeID": "ou",
+     "sideID": "over",
+     "started": false,
+     "byBookmaker": {
+      "draftkings": {
+       "odds": "-104",
+       "overUnder": "44.5",
+       "lastUpdatedAt": "2026-11-19T23:21:03.891Z",
+       "available": true,
+       "deeplink": "https://sportsbook.draftkings.com/event/34118011?outcomes=0OU84695444O4450_1"
+      },
+      "fanduel": {
+       "lastUpdatedAt": "2026-11-19T23:21:10.171Z",
+       "available": true,
+       "odds": "+100",
+       "overUnder": "44.5",
+       "deeplink": "https://sportsbook.fanduel.com/addToBetslip?marketId=42.625840167&selectionId=12194312"
+      },
+      "pinnacle": {
+       "lastUpdatedAt": "2026-11-19T23:21:14.121Z",
+       "available": true,
+       "odds": "-109",
+       "overUnder": "44"
+      }
+     }
+    },
+    "touchdowns-all-game-ou-over": {
+     "oddID": "touchdowns-all-game-ou-over",
+     "statID": "touchdowns",
+     "statEntityID": "all",
+     "periodID": "game",
+     "betTypeID": "ou",
+     "sideID": "over",
+     "started": false,
+     "byBookmaker": {
+      "draftkings": {
+       "lastUpdatedAt": "2026-11-19T23:21:03.891Z",
+       "available": true,
+       "odds": "-135",
+       "overUnder": "4.5",
+       "deeplink": "https://sportsbook.draftkings.com/event/34118011?outcomes=0OU87295260O450_1"
+      },
+      "fanduel": {
+       "lastUpdatedAt": "2026-11-19T23:21:10.171Z",
+       "available": true,
+       "odds": "-146",
+       "overUnder": "4.5",
+       "deeplink": "https://sportsbook.fanduel.com/addToBetslip?marketId=42.625840145&selectionId=7017916"
+      }
+     }
+    },
+    "touchdowns-all-game-ou-under": {
+     "oddID": "touchdowns-all-game-ou-under",
+     "statID": "touchdowns",
+     "statEntityID": "all",
+     "periodID": "game",
+     "betTypeID": "ou",
+     "sideID": "under",
+     "started": false,
+     "byBookmaker": {
+      "draftkings": {
+       "lastUpdatedAt": "2026-11-19T23:21:03.891Z",
+       "available": true,
+       "odds": "+105",
+       "overUnder": "4.5",
+       "deeplink": "https://sportsbook.draftkings.com/event/34118011?outcomes=0OU87295260U450_3"
+      },
+      "fanduel": {
+       "lastUpdatedAt": "2026-11-19T23:21:10.171Z",
+       "available": true,
+       "odds": "+116",
+       "overUnder": "4.5",
+       "deeplink": "https://sportsbook.fanduel.com/addToBetslip?marketId=42.625840145&selectionId=7017917"
+      }
+     }
+    }
+   }
+  },
+  {
+   "_example": "EventsExample-PastMatch",
+   "eventID": "tNJfD9H3roZXINf8ciWp",
+   "leagueID": "NFL",
+   "teams": {
+    "home": {
+     "names": {
+      "long": "Atlanta Falcons",
+      "medium": "Falcons",
+      "short": "ATL",
+      "location": "Atlanta"
+     }
+    },
+    "away": {
+     "names": {
+      "long": "Kansas City Chiefs",
+      "medium": "Chiefs",
+      "short": "KC",
+      "location": "Kansas City"
+     }
+    }
+   },
+   "status": {
+    "startsAt": "2026-11-15T18:00:00.000Z",
+    "started": true,
+    "cancelled": false,
+    "ended": true
+   },
+   "odds": {
+    "points-all-game-ou-over": {
+     "oddID": "points-all-game-ou-over",
+     "statID": "points",
+     "statEntityID": "all",
+     "periodID": "game",
+     "betTypeID": "ou",
+     "sideID": "over",
+     "started": true,
+     "byBookmaker": {
+      "draftkings": {
+       "odds": "+359",
+       "overUnder": "48.5",
+       "lastUpdatedAt": "2026-11-15T21:12:07.477Z",
+       "available": false,
+       "deeplink": "https://sportsbook.draftkings.com/event/34118132?outcomes=0OU87265162O4850_1",
+       "openOdds": "-110",
+       "openOverUnder": "45.5",
+       "altLines": [
+        {
+         "lastUpdatedAt": "2026-11-15T20:45:33.000Z",
+         "available": false,
+         "odds": "+135",
+         "overUnder": "46.5"
+        },
+        {
+         "lastUpdatedAt": "2026-11-15T20:45:33.000Z",
+         "available": false,
+         "odds": "+185",
+         "overUnder": "47.5"
+        },
+        {
+         "lastUpdatedAt": "2026-11-15T20:45:33.000Z",
+         "available": false,
+         "odds": "+600",
+         "overUnder": "49.5"
+        }
+       ],
+       "closeOdds": "-105",
+       "closeOverUnder": "47.5"
+      },
+      "fanduel": {
+       "lastUpdatedAt": "2026-11-15T21:12:05.958Z",
+       "available": false,
+       "odds": "+7500",
+       "overUnder": "48.5",
+       "deeplink": "https://sportsbook.fanduel.com/addToBetslip?marketId=42.622280863&selectionId=7017916",
+       "openOdds": "-110",
+       "openOverUnder": "47.5",
+       "altLines": [
+        {
+         "lastUpdatedAt": "2026-11-15T20:45:20.000Z",
+         "available": false,
+         "odds": "-102",
+         "overUnder": "46.5"
+        },
+        {
+         "lastUpdatedAt": "2026-11-15T20:45:20.000Z",
+         "available": false,
+         "odds": "+120",
+         "overUnder": "47.5"
+        },
+        {
+         "lastUpdatedAt": "2026-11-15T20:45:20.000Z",
+         "available": false,
+         "odds": "+490",
+         "overUnder": "49.5"
+        }
+       ],
+       "closeOdds": "-105",
+       "closeOverUnder": "47.5"
+      },
+      "pinnacle": {
+       "lastUpdatedAt": "2026-11-15T21:01:38.000Z",
+       "available": false,
+       "odds": "+113",
+       "overUnder": "44.5",
+       "openOdds": "-108",
+       "openOverUnder": "46.5",
+       "altLines": [
+        {
+         "lastUpdatedAt": "2026-11-15T18:57:24.351Z",
+         "available": false,
+         "odds": "+114",
+         "overUnder": "43.5"
+        },
+        {
+         "lastUpdatedAt": "2026-11-15T18:57:24.351Z",
+         "available": false,
+         "odds": "+127",
+         "overUnder": "44"
+        },
+        {
+         "lastUpdatedAt": "2026-11-15T18:55:00.605Z",
+         "available": false,
+         "odds": "+100",
+         "overUnder": "45"
+        }
+       ],
+       "closeOdds": "-106",
+       "closeOverUnder": "47.5"
+      }
+     }
+    },
+    "points-all-game-ou-under": {
+     "oddID": "points-all-game-ou-under",
+     "statID": "points",
+     "statEntityID": "all",
+     "periodID": "game",
+     "betTypeID": "ou",
+     "sideID": "under",
+     "started": true,
+     "byBookmaker": {
+      "draftkings": {
+       "odds": "-542",
+       "overUnder": "48.5",
+       "lastUpdatedAt": "2026-11-15T21:12:07.477Z",
+       "available": false,
+       "deeplink": "https://sportsbook.draftkings.com/event/34118132?outcomes=0OU87265162U4850_3",
+       "openOdds": "-110",
+       "openOverUnder": "45.5",
+       "altLines": [
+        {
+         "lastUpdatedAt": "2026-11-15T20:45:33.000Z",
+         "available": false,
+         "odds": "-185",
+         "overUnder": "46.5"
+        },
+        {
+         "lastUpdatedAt": "2026-11-15T20:45:33.000Z",
+         "available": false,
+         "odds": "-260",
+         "overUnder": "47.5"
+        },
+        {
+         "lastUpdatedAt": "2026-11-15T20:45:33.000Z",
+         "available": false,
+         "odds": "-1100",
+         "overUnder": "49.5"
+        }
+       ],
+       "closeOdds": "-115",
+       "closeOverUnder": "47.5"
+      },
+      "fanduel": {
+       "lastUpdatedAt": "2026-11-15T21:12:05.958Z",
+       "available": false,
+       "odds": "-100000",
+       "overUnder": "48.5",
+       "deeplink": "https://sportsbook.fanduel.com/addToBetslip?marketId=42.622280863&selectionId=7017917",
+       "openOdds": "-110",
+       "openOverUnder": "47.5",
+       "altLines": [
+        {
+         "lastUpdatedAt": "2026-11-15T20:45:20.000Z",
+         "available": false,
+         "odds": "-130",
+         "overUnder": "46.5"
+        },
+        {
+         "lastUpdatedAt": "2026-11-15T20:45:20.000Z",
+         "available": false,
+         "odds": "-160",
+         "overUnder": "47.5"
+        },
+        {
+         "lastUpdatedAt": "2026-11-15T20:45:20.000Z",
+         "available": false,
+         "odds": "-900",
+         "overUnder": "49.5"
+        }
+       ],
+       "closeOdds": "-115",
+       "closeOverUnder": "47.5"
+      },
+      "pinnacle": {
+       "lastUpdatedAt": "2026-11-15T21:01:38.000Z",
+       "available": false,
+       "odds": "-132",
+       "overUnder": "44.5",
+       "openOdds": "-108",
+       "openOverUnder": "46.5",
+       "altLines": [
+        {
+         "lastUpdatedAt": "2026-11-15T18:57:24.351Z",
+         "available": false,
+         "odds": "-139",
+         "overUnder": "43.5"
+        },
+        {
+         "lastUpdatedAt": "2026-11-15T18:57:24.351Z",
+         "available": false,
+         "odds": "-155",
+         "overUnder": "44"
+        },
+        {
+         "lastUpdatedAt": "2026-11-15T18:55:00.605Z",
+         "available": false,
+         "odds": "-121",
+         "overUnder": "45"
+        }
+       ],
+       "closeOdds": "-106",
+       "closeOverUnder": "47.5"
+      }
+     }
+    },
+    "touchdowns-all-game-ou-over": {
+     "oddID": "touchdowns-all-game-ou-over",
+     "statID": "touchdowns",
+     "statEntityID": "all",
+     "periodID": "game",
+     "betTypeID": "ou",
+     "sideID": "over",
+     "started": true,
+     "byBookmaker": {
+      "draftkings": {
+       "lastUpdatedAt": "2026-11-15T18:01:46.000Z",
+       "available": false,
+       "odds": "+105",
+       "overUnder": "5.5",
+       "deeplink": "https://sportsbook.draftkings.com/?outcomes=0OU87199956O550_1",
+       "openOdds": "-166",
+       "openOverUnder": "4.5",
+       "altLines": [
+        {
+         "lastUpdatedAt": "2026-11-15T18:02:57.943Z",
+         "available": false,
+         "odds": "-580",
+         "overUnder": "3.5"
+        },
+        {
+         "lastUpdatedAt": "2026-11-15T18:02:57.943Z",
+         "available": false,
+         "odds": "-220",
+         "overUnder": "4.5"
+        },
+        {
+         "lastUpdatedAt": "2026-11-15T18:02:57.943Z",
+         "available": false,
+         "odds": "+240",
+         "overUnder": "6.5"
+        }
+       ],
+       "closeOdds": "+105",
+       "closeOverUnder": "5.5"
+      },
+      "fanduel": {
+       "lastUpdatedAt": "2026-11-15T20:29:25.355Z",
+       "available": false,
+       "odds": "+130",
+       "overUnder": "4.5",
+       "deeplink": "https://sportsbook.fanduel.com/addToBetslip?marketId=42.624062073&selectionId=7017916",
+       "openOdds": "-168",
+       "openOverUnder": "4.5",
+       "altLines": [
+        {
+         "lastUpdatedAt": "2026-11-15T19:23:24.872Z",
+         "available": false,
+         "odds": "-120",
+         "overUnder": "3.5"
+        },
+        {
+         "lastUpdatedAt": "2026-11-15T18:56:25.780Z",
+         "available": false,
+         "odds": "+110",
+         "overUnder": "5.5"
+        }
+       ],
+       "closeOdds": "+104",
+       "closeOverUnder": "5.5"
+      }
+     }
+    },
+    "touchdowns-all-game-ou-under": {
+     "oddID": "touchdowns-all-game-ou-under",
+     "statID": "touchdowns",
+     "statEntityID": "all",
+     "periodID": "game",
+     "betTypeID": "ou",
+     "sideID": "under",
+     "started": true,
+     "byBookmaker": {
+      "draftkings": {
+       "lastUpdatedAt": "2026-11-15T18:01:46.000Z",
+       "available": false,
+       "odds": "-135",
+       "overUnder": "5.5",
+       "deeplink": "https://sportsbook.draftkings.com/?outcomes=0OU87199956U550_3",
+       "openOdds": "+130",
+       "openOverUnder": "4.5",
+       "altLines": [
+        {
+         "lastUpdatedAt": "2026-11-15T18:02:57.943Z",
+         "available": false,
+         "odds": "+380",
+         "overUnder": "3.5"
+        },
+        {
+         "lastUpdatedAt": "2026-11-15T18:02:57.943Z",
+         "available": false,
+         "odds": "+170",
+         "overUnder": "4.5"
+        },
+        {
+         "lastUpdatedAt": "2026-11-15T18:02:57.943Z",
+         "available": false,
+         "odds": "-330",
+         "overUnder": "6.5"
+        }
+       ],
+       "closeOdds": "-135",
+       "closeOverUnder": "5.5"
+      },
+      "fanduel": {
+       "lastUpdatedAt": "2026-11-15T20:29:25.355Z",
+       "available": false,
+       "odds": "-165",
+       "overUnder": "4.5",
+       "deeplink": "https://sportsbook.fanduel.com/addToBetslip?marketId=42.624062073&selectionId=7017917",
+       "openOdds": "+132",
+       "openOverUnder": "4.5",
+       "altLines": [
+        {
+         "lastUpdatedAt": "2026-11-15T19:23:24.872Z",
+         "available": false,
+         "odds": "-105",
+         "overUnder": "3.5"
+        },
+        {
+         "lastUpdatedAt": "2026-11-15T18:56:25.780Z",
+         "available": false,
+         "odds": "-140",
+         "overUnder": "5.5"
+        }
+       ],
+       "closeOdds": "-134",
+       "closeOverUnder": "5.5"
+      }
+     }
+    }
+   }
+  }
+ ]
+}
