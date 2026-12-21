@@ -54,6 +54,28 @@ python run_phase1.py --live
   changed" or "price confirmed" still needs checking on live data before the 120s
   staleness filter relies on it.
 
+
+**Testing against SportsGameOdds' own spec (no API key).** SGO's Python SDK
+([sports-odds-api-python](https://github.com/SportsGameOdds/sports-odds-api-python))
+embeds the API's OpenAPI spec in `scripts/mock`. `tools/sgo_spec.py` pulls it from any
+SDK branch or tag and checks every request parameter and response field the adapter uses:
+
+```
+python tools/sgo_spec.py --ref main --check      # newest spec (main, Nov 2026)
+python tools/sgo_spec.py --ref v1.3.0 --check    # pin a release tag
+python tools/sgo_spec.py --ref main --out sgo_openapi.json
+```
+
+- `main` has the newest spec. `v1.3.0` (July) predates the documented `altLines`, and
+  `v1.0.0` has no embedded spec. `next` and `generated` are older working branches.
+- The spec names the filters `oddID` and `includeOpposingOdds`; the adapter uses those.
+- `fixtures/sgo_spec_examples.json` is a trimmed copy of the spec's example responses
+  (Apache-2.0), used by `test_sgo_spec.py` to parse real-shaped data, alternate lines included.
+- To test the HTTP path, serve the spec with the SDK's mock server and point the bot at it:
+  `npm exec --package=@stainless-api/prism-cli@5.15.0 -- prism mock sgo_openapi.json`, then
+  `SGO_BASE_URL=http://127.0.0.1:4010 ODDS_VENDOR=sportsgameodds python run_phase1.py --live`.
+  The mock returns the spec's example game (an NFL game), not corners.
+
 ### Phase 1 gate (per sport)
 
 Each sport (`config.SPORT_OF`) is judged on its own, and is ready to trade only if
