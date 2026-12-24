@@ -2,11 +2,13 @@
 
   python run_demo.py --dry --practice     show what it would do; no key, sends nothing
   python run_demo.py --practice           trade corners on the demo site, made-up odds
+  python run_demo.py --practice --nfl     the same on NFL anytime touchdowns
   python run_demo.py                      real odds (set ODDS_VENDOR=sportsgameodds)
 
   --passes N        stop after N passes        --interval S    seconds between passes
   --open-hours H    quote games up to H hours away (default 12); the kickoff pull
-                    can't be changed           --max N         cap contracts per order
+                    can't be changed           --max N         most contracts per line,
+                    counting what's already filled
 
 Setup: pip install cryptography, then set KALSHI_DEMO_KEY_ID and
 KALSHI_DEMO_KEY_PATH (a key from https://demo.kalshi.co). See README.
@@ -49,7 +51,9 @@ def plan(vendor, snap: Snapshot, con, max_contracts: int | None = None):
                    fees_by_ticker=demo.fees, vendor_markets=markets, books=demo.books,
                    filled=snap.filled, risk_used=snap.risk, desired=desired)
     if max_contracts:
-        desired = [dataclasses.replace(d, contracts=min(d.contracts, max_contracts)) for d in desired]
+        room = {d.ticker: int(max_contracts - snap.filled.get(d.ticker, 0)) for d in desired}
+        desired = [dataclasses.replace(d, contracts=min(d.contracts, room[d.ticker]))
+                   for d in desired if room[d.ticker] > 0]
     return desired, demo.books
 
 
@@ -73,6 +77,9 @@ def trade(om: OrderManager, make_plan, passes: int | None, interval: float,
                 did = om.reconcile(desired, snap, books)
                 failed = 0
                 om.log(f"pass {n}: equity ${equity:,.2f}, " + ", ".join(f"{v} {k}" for k, v in did.items()))
+                if snap.filled:
+                    om.log(f"        holding {sum(snap.filled.values()):g} contracts on {len(snap.filled)} "
+                           f"lines; most at risk in one game ${max(snap.risk.values(), default=0):,.2f}")
             except Stop:
                 raise
             except Exception as e:                   # odds or exchange trouble: go flat, retry
@@ -103,17 +110,23 @@ def main() -> None:
     ap = argparse.ArgumentParser(description="Kalshi DEMO order runner",
                                  epilog="Stop with Ctrl-C or a file called STOP.")
     ap.add_argument("--dry", action="store_true", help="plan only: no key, sends nothing")
-    ap.add_argument("--practice", action="store_true", help="made-up FanDuel corners odds")
+    ap.add_argument("--practice", action="store_true", help="made-up FanDuel odds")
+    ap.add_argument("--nfl", action="store_true", help="NFL touchdowns instead of soccer corners")
     ap.add_argument("--passes", type=int)
     ap.add_argument("--interval", type=float, default=config.DEMO_LOOP_SECONDS)
     ap.add_argument("--open-hours", type=float)
-    ap.add_argument("--max", type=int, help="most contracts per order")
+    ap.add_argument("--max", type=int, help="most contracts per line, filled ones included")
     a = ap.parse_args()
     if a.open_hours:
         config.QUOTE_OPEN_HOURS_BEFORE_START = a.open_hours
+    if a.nfl:
+        config.KALSHI_SERIES = {t: config.ALL_SERIES[t] for t in config.NFL_TYPES}
     if a.practice:
-        from practice import PracticeOdds
-        vendor = PracticeOdds()
+        import practice
+        vendor = practice.PracticeOdds(nfl=a.nfl)
+        if a.nfl:
+            config.KALSHI_SERIES = practice.NFL_SERIES
+            config.FD_ASSUMED_JUICE = practice.NFL_JUICE
         print("PRACTICE ODDS: made up from Kalshi's own prices. Results say nothing about profit.")
     elif config.VENDOR == "mock":
         raise SystemExit("Choose odds: --practice, or set ODDS_VENDOR=sportsgameodds")

@@ -313,6 +313,7 @@ Kalshi's demo and production keys are separate too.
 ```
 python run_demo.py --dry --practice     # what it would do: no key, sends nothing
 python run_demo.py --practice           # places and manages corners orders on the demo site
+python run_demo.py --practice --nfl     # the same on NFL anytime touchdowns
 python run_demo.py                      # real odds (ODDS_VENDOR=sportsgameodds)
 ```
 
@@ -323,8 +324,9 @@ settings, and save the private key as `kalshi_demo.key` in this folder (git igno
 `--max 5 --passes 3`.
 
 **Practice odds** are made up from Kalshi's own production prices plus typical vig, because
-the free odds plan has no EPL or La Liga. They exercise the order code and say nothing
-about profit. With real odds, every pass bills the odds plan for each game it returns.
+the free odds plan has no EPL or La Liga and real NFL touchdown odds leave no 2¢ edge
+(`--nfl` also assumes 25% juice instead of 5%, in practice mode only). They exercise the
+order code and say nothing about profit. With real odds, every pass bills the odds plan for each game it returns.
 
 **Each pass** reads what's resting and filled, prices the lines, then cancels what's wrong
 and places what's missing. An order already at the right price is left alone, and a
@@ -343,7 +345,7 @@ smaller size is a decrease, so it keeps its place in line.
   row, or equity down 15% from the run's start. It also goes flat after any failed pass.
 
 **Limits:** demo prices and fills aren't like the real site's, and its corners books are
-empty, so expect few fills. In first TD scorer, resting orders are added up against the cap
+empty, so expect few fills there; its NFL touchdown books are busy. In first TD scorer, resting orders are added up against the cap
 even though only one can lose, so fewer rest than the pricing allows.
 
 ## Not built yet

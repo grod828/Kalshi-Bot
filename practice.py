@@ -1,11 +1,14 @@
-"""PRACTICE odds: made-up FanDuel corners prices, to exercise the order code.
+"""PRACTICE odds: made-up FanDuel prices, to exercise the order code.
 
-Our odds plan has no EPL or La Liga, and NFL touchdowns leave no 2c edge, so with
-real odds the demo bot would have nothing to place. This invents a FanDuel
-over/under around the middle of Kalshi's PRODUCTION bid and ask, plus typical vig.
+Our odds plan has no EPL or La Liga, and real NFL touchdown odds leave no 2c edge, so
+with real odds the demo bot would have nothing to place. Both sets start from Kalshi's
+PRODUCTION prices:
+  corners  a FanDuel over/under around the middle of Kalshi's bid and ask, plus typical vig
+  NFL      anytime TD: a FanDuel price that puts our order level with Kalshi's best offer.
+           run_demo.py also assumes NFL_JUICE instead of the real 5%, or nothing would post
 
-It says nothing about whether corners are profitable: fair value here is just
-Kalshi's own price. run_demo.py --practice is the only thing that uses it.
+They say nothing about whether either market is profitable: fair value here is just
+Kalshi's own price. run_demo.py --practice is the only thing that uses them.
 """
 from __future__ import annotations
 
@@ -18,22 +21,35 @@ from pricing import BookQuote, prob_to_american
 # Only leagues with corners games listed now: Kalshi's production site turns away
 # anonymous reads that come too fast, so ask for as little as possible.
 SERIES = {"corners": ["KXEPLCORNERS", "KXLALIGACORNERS"]}
+NFL_SERIES = {"nfl_attd": ["KXNFLTD"]}
+# Practice only; the real assumption is config.FD_ASSUMED_JUICE. High enough that
+# prices from about 18c to 42c still post in the last 4 hours, when player props need 3c.
+NFL_JUICE = 0.25
 VIG = 0.07        # both sides' implied probabilities add up to 1.07
 
 
 class PracticeOdds:
-    def __init__(self, markets=None):
-        self.live = markets or LiveKalshiMarkets(env="prod", series=SERIES, verbose=False)
+    def __init__(self, markets=None, nfl: bool = False):
+        self.live = markets or LiveKalshiMarkets(env="prod", series=NFL_SERIES if nfl else SERIES,
+                                                 verbose=False)
 
     def fetch(self):
         keys, quotes, now = {}, {}, time.time()
         for ticker, mk in self.live.fetch().items():
             top = self.live.books[ticker].yes
-            if mk.market_type != "corners" or top.bid is None or top.ask is None:
+            if top.bid is None or top.ask is None:
                 continue
             mid = (top.bid + top.ask) / 200
-            if .08 <= mid <= .92:
-                vid = f"practice:{ticker}"
+            if not .08 <= mid <= .92:
+                continue
+            vid = f"practice:{ticker}"
+            if mk.market_type == "nfl_attd":
+                # 0.6c above the offer: the 3-point improvement takes off up to 0.5c and
+                # rounding in the buyer's favor takes the rest, landing on the offer.
+                keys[vid] = dataclasses.replace(mk)
+                quotes[vid] = {"fanduel": BookQuote(
+                    "fanduel", round(prob_to_american((top.ask + .6) / 100)), None, ts=now)}
+            elif mk.market_type == "corners":
                 keys[vid] = dataclasses.replace(mk)
                 quotes[vid] = {"fanduel": BookQuote(
                     "fanduel", round(prob_to_american(mid * (1 + VIG))),

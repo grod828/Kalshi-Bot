@@ -113,7 +113,10 @@ class OrderManager:
                 self._resolve_unknown(row)
                 continue
             try:                                     # left the book: filled, expired or cancelled
-                self._save(self.client.order(row["order_id"]))
+                gone = self.client.order(row["order_id"])
+                self._save(gone)
+                if gone["status"] == "canceled":     # not by us, or it wouldn't be 'resting' here
+                    self._event(row["ticker"], "expired", f"{row['side'].upper()} {row['price']}c")
             except ApiError as e:
                 if e.status != 404:
                     raise
