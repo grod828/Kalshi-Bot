@@ -4,6 +4,7 @@ import os
 import tempfile
 import time
 import unittest
+from unittest import mock
 
 import config
 import kalshi_client
@@ -13,7 +14,7 @@ from audit import game_id, open_db, run_audit_pass
 from book import from_market
 from kalshi_client import ApiError, DemoClient, order_body, sign
 from mapping import MarketKey, match_markets
-from order_manager import OrderManager, ticker_game
+from order_manager import OrderManager, Snapshot, ticker_game
 from pricing import BookQuote
 from quoting import Config, Desired
 
@@ -224,6 +225,14 @@ class Reconcile(Base):
         self.go(want(pull=NOW + 90))
         self.assertEqual(self.ex.live(), [])
 
+    def test_expired_orders_are_logged_once(self):
+        self.go(want())
+        self.ex.orders["o1"].update(status="canceled", left=0.0)
+        self.now += 60
+        self.go()
+        self.go()
+        self.assertEqual(sum("expired" in x for x in self.lines), 1)
+
     def test_order_renewed_before_it_expires(self):
         self.go(want())
         self.assertEqual(self.ex.live()[0]["expiration_time"], NOW + config.ORDER_TTL_S)
@@ -347,6 +356,39 @@ class Practice(unittest.TestCase):
         self.assertEqual(list(keys), [f"practice:{T1}"])            # nobody quoting T2: skipped
         q = quotes[f"practice:{T1}"]["fanduel"]
         self.assertEqual((q.yes_american, q.no_american), (-115, -115))
+
+
+    def test_nfl_order_joins_the_best_offer_with_enough_edge(self):
+        for ask in range(19, 42):         # an hour out, so with the +1c lineup edge
+            market = {"yes_bid_dollars": f"0.{ask - 1:02d}", "yes_ask_dollars": f"0.{ask:02d}"}
+            ticker = "KXNFLTD-26DEC24HOUPHI-PHITBIGSBY8-1"
+            key = MarketKey("nfl_attd", "26DEC24HOUPHI", "Tank Bigsby", None, start_ts=time.time() + 3600)
+
+            class Markets:
+                books = {ticker: from_market(market)}
+
+                def fetch(self):
+                    return {ticker: key}
+            vendor, quotes = practice.PracticeOdds(Markets()).fetch()
+            out, con = [], open_db(":memory:")
+            with mock.patch.object(config, "FD_ASSUMED_JUICE", practice.NFL_JUICE):
+                run_audit_pass(match_markets({ticker: key}, vendor), {ticker: key}, quotes, Config(),
+                               con, vendor_markets=vendor, desired=out)
+            con.close()
+            self.assertEqual([(d.side, d.price_cents) for d in out], [("no", 100 - ask)], ask)
+
+    def test_max_counts_filled_contracts(self):
+        class Vendor:
+            def fetch(self):
+                return {}, {}
+
+        def fake_pass(*a, desired, **kw):
+            desired += [want(T1, n=500), want(T2, n=500)]
+        with mock.patch.object(run_demo, "LiveKalshiMarkets") as live, \
+                mock.patch.object(run_demo, "run_audit_pass", fake_pass):
+            live.return_value.fetch.return_value = {}
+            orders, _ = run_demo.plan(Vendor(), Snapshot(filled={T1: 3, T2: 5}), None, 5)
+        self.assertEqual([(d.ticker, d.contracts) for d in orders], [(T1, 2)])
 
 
 class PricingPass(unittest.TestCase):
