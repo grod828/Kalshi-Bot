@@ -122,7 +122,10 @@ def main() -> None:
     con = open_db("demo_audit.sqlite")
 
     if a.dry:
-        desired, books = plan(vendor, Snapshot(), con, a.max)
+        try:
+            desired, books = plan(vendor, Snapshot(), con, a.max)
+        except OSError as e:                         # includes HTTP errors and no internet
+            raise SystemExit(f"Couldn't read prices ({e}). Wait a minute and run it again.")
         for d in sorted(desired, key=lambda d: d.ticker):
             top = books[d.ticker].side(d.side)
             print(f"  would rest {d.side.upper()} {d.price_cents}c x{d.contracts:<5d} {d.ticker}  "

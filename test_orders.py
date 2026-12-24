@@ -7,6 +7,7 @@ import unittest
 
 import config
 import kalshi_client
+import practice
 import run_demo
 from audit import game_id, open_db, run_audit_pass
 from book import from_market
@@ -331,6 +332,21 @@ class Loop(Base):
         self.ex.fail["DELETE"] = [500] * 99
         self.run_loop(lambda s: ([want()], None), passes=1)
         self.assertIn("WARNING", self.lines[-1])
+
+
+class Practice(unittest.TestCase):
+    def test_invents_a_two_sided_price_around_kalshis_middle(self):
+        market = {"yes_bid_dollars": "0.4600", "yes_ask_dollars": "0.5400"}
+
+        class Markets:
+            books = {T1: from_market(market), T2: from_market({})}
+
+            def fetch(self):
+                return {t: MarketKey("corners", "26DEC26AVLLEE", "", 9.0) for t in (T1, T2)}
+        keys, quotes = practice.PracticeOdds(Markets()).fetch()
+        self.assertEqual(list(keys), [f"practice:{T1}"])            # nobody quoting T2: skipped
+        q = quotes[f"practice:{T1}"]["fanduel"]
+        self.assertEqual((q.yes_american, q.no_american), (-115, -115))
 
 
 class PricingPass(unittest.TestCase):

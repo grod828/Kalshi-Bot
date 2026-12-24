@@ -15,12 +15,15 @@ import time
 from kalshi_markets import LiveKalshiMarkets
 from pricing import BookQuote, prob_to_american
 
+# Only leagues with corners games listed now: Kalshi's production site turns away
+# anonymous reads that come too fast, so ask for as little as possible.
+SERIES = {"corners": ["KXEPLCORNERS", "KXLALIGACORNERS"]}
 VIG = 0.07        # both sides' implied probabilities add up to 1.07
 
 
 class PracticeOdds:
     def __init__(self, markets=None):
-        self.live = markets or LiveKalshiMarkets(env="prod", verbose=False)
+        self.live = markets or LiveKalshiMarkets(env="prod", series=SERIES, verbose=False)
 
     def fetch(self):
         keys, quotes, now = {}, {}, time.time()
