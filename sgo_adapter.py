@@ -20,19 +20,28 @@ Coverage per SGO's own market table (Nov 2026), sharps = Pinnacle/Circa/BookMake
   Corners       cornerKicks-all ou: NO sharp book in any league -> corners
                 can't get a fair value from SGO (they map, but never price).
 
-Freshness: BookQuote.ts is set to the fetch time. SGO's per-book
-`lastUpdatedAt` may mean "price last changed" rather than "last confirmed";
-check against live data before using it for the staleness filter.
+Freshness: BookQuote.ts is SGO's per-book `lastUpdatedAt` (the older side of a
+two-sided line). Live check, Dec 24 2026: all 130 available FanDuel prices in two
+NFL games had the same age (9s), so it means "last confirmed", not "last changed".
+
+Plans: a request naming a book or league outside the plan fails whole (HTTP 400).
+The adapter drops that book, or skips that league, and remembers it for the run,
+so upgrading needs no code change. The free plan (Dec 2026) has FanDuel and
+DraftKings but not Pinnacle, Circa or BookMaker; Champions League and MLS but
+not EPL, La Liga, Serie A, Bundesliga or Ligue 1.
 """
 from __future__ import annotations
 
+import datetime as dt
+import json
+import re
 import time
 import urllib.error
 import urllib.parse
 
 import config
 from kalshi_markets import _get
-from mapping import MarketKey, kalshi_game_date
+from mapping import MarketKey, eastern_day_end_utc, kalshi_game_date
 from pricing import BookQuote
 
 # Request names follow SportsGameOdds' OpenAPI spec (v2.0.0, shipped in their
@@ -67,7 +76,7 @@ YES_SIDES, NO_SIDES = {"yes", "over"}, {"no", "under"}
 # What this adapter relies on in SGO's API, checked against the OpenAPI spec by
 # tools/sgo_spec.py --check. Keep in step with events() and parse_events().
 REQUEST_PARAMS = ("leagueID", "oddsAvailable", "started", "oddID", "includeOpposingOdds",
-                  "bookmakerID", "includeAltLines", "limit", "cursor")
+                  "bookmakerID", "includeAltLines", "startsBefore", "limit", "cursor")
 RESPONSE_FIELDS = (            # path inside one event; {} = any key, [] = any item
     ("eventID",), ("status", "startsAt"), ("status", "started"), ("status", "cancelled"),
     ("teams", "home", "names", "long"), ("teams", "away", "names", "long"),
@@ -90,6 +99,20 @@ def _american(s) -> int | None:
         return None   # "even", "", missing: skip rather than guess
 
 
+def _confirmed_at(entry: dict, fetched_at: float) -> float:
+    """When SGO last confirmed this price; never later than our own fetch."""
+    try:
+        t = dt.datetime.fromisoformat(entry["lastUpdatedAt"].replace("Z", "+00:00"))
+        return min(t.timestamp(), fetched_at)
+    except (KeyError, AttributeError, ValueError):
+        return fetched_at
+
+
+# Not in this API key's plan, learned from 400 responses; and games billed so far.
+_PLAN = {"books": set(), "leagues": set(), "games": 0}
+_NOT_IN_PLAN = re.compile(r"The (bookmakerID|leagueID) (\S+) is unavailable at your current")
+
+
 def _line(entry: dict) -> float | None:
     try:
         return float(entry["overUnder"]) if entry.get("overUnder") not in (None, "") else None
@@ -104,6 +127,7 @@ def parse_events(events: list[dict], fetched_at: float | None = None,
     books = books or set(config.SHARP_BOOKS) | set(config.RETAIL_BOOKS)
     markets: dict[str, MarketKey] = {}
     sides: dict[str, dict[str, dict[str, int]]] = {}   # vid -> book -> {yes/no: odds}
+    seen: dict[tuple[str, str], float] = {}            # (vid, book) -> oldest confirmation
 
     for ev in events:
         status = ev.get("status") or {}
@@ -149,8 +173,10 @@ def parse_events(events: list[dict], fetched_at: float | None = None,
                     key = "yes" if side in YES_SIDES else "no" if side in NO_SIDES else None
                     if key:
                         sides.setdefault(vid, {}).setdefault(book, {})[key] = odds
+                        at = _confirmed_at(e, fetched_at)
+                        seen[vid, book] = min(at, seen.get((vid, book), at))
 
-    quotes = {vid: {book: BookQuote(book, s.get("yes"), s.get("no"), ts=fetched_at)
+    quotes = {vid: {book: BookQuote(book, s.get("yes"), s.get("no"), ts=seen[vid, book])
                     for book, s in by_book.items() if "yes" in s or "no" in s}
               for vid, by_book in sides.items()}
     return markets, quotes
@@ -179,16 +205,24 @@ class SportsGameOddsAdapter:
         return out
 
     def events(self, league: str, odd_ids: list[str]) -> list[dict]:
-        wanted = sorted({SGO_BOOK.get(b, b) for b in config.SHARP_BOOKS + config.RETAIL_BOOKS})
+        if league in _PLAN["leagues"]:
+            return []
+        wanted = sorted({SGO_BOOK.get(b, b) for b in config.SHARP_BOOKS + config.RETAIL_BOOKS}
+                        - _PLAN["books"])
         params = {"leagueID": league, "oddsAvailable": "true", "started": "false",
                   "oddID": ",".join(odd_ids), "includeOpposingOdds": "true",
                   "bookmakerID": ",".join(wanted), "limit": self.limit}
         if any(o.split("-")[3] == "ou" for o in odd_ids):
             params["includeAltLines"] = "true"          # ladders + corners need alternates
+        if config.TODAY_ONLY:
+            params["startsBefore"] = eastern_day_end_utc().strftime("%Y-%m-%dT%H:%M:%SZ")
         assert set(params) <= set(REQUEST_PARAMS), "add new params to REQUEST_PARAMS"
         headers = {"x-api-key": self.api_key} if self.api_key else {}
         out, cursor = [], ""
         while True:
+            if _PLAN["games"] >= config.SGO_MAX_GAMES:
+                raise RuntimeError(f"stopped: {_PLAN['games']} SportsGameOdds games used this run "
+                                   f"(SGO_MAX_GAMES={config.SGO_MAX_GAMES})")
             q = dict(params, **({"cursor": cursor} if cursor else {}))
             try:
                 data = _get(f"{config.SGO_BASE_URL}/events?{urllib.parse.urlencode(q)}", headers=headers)
@@ -197,12 +231,40 @@ class SportsGameOddsAdapter:
                     raise RuntimeError(
                         f"SportsGameOdds rejected the request ({e.code}): set ODDS_VENDOR_KEY "
                         f"to your API key (sportsgameodds.com/pricing)") from e
-                raise
+                if e.code != 400 or not self._drop_unavailable(e, params):
+                    raise
+                if league in _PLAN["leagues"]:
+                    return []
+                continue                                # retry without that book
             page = data.get("data") or []
+            _PLAN["games"] += len(page)
             out.extend(page)
             cursor = data.get("nextCursor") or ""
             if not cursor or not page:
                 return out
+
+    def _drop_unavailable(self, err, params: dict) -> bool:
+        """Handle 'The bookmakerID X is unavailable at your current subscription
+        tier': remember it and fix params. False if the 400 is about anything else."""
+        try:
+            msg = json.loads(err.read()).get("error") or ""
+        except (ValueError, AttributeError):
+            return False
+        m = _NOT_IN_PLAN.search(msg)
+        if not m:
+            return False
+        kind, name = m.groups()
+        if kind == "leagueID":
+            _PLAN["leagues"].add(name)
+        else:
+            books = params["bookmakerID"].split(",")
+            if name not in books or len(books) == 1:
+                return False                            # nothing left to ask for
+            _PLAN["books"].add(name)
+            params["bookmakerID"] = ",".join(b for b in books if b != name)
+        if self.verbose:
+            print(f"  sgo: {name} is not in this plan, skipping it")
+        return True
 
     def fetch(self) -> tuple[dict, dict]:
         events = []

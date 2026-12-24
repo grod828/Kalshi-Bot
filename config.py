@@ -30,9 +30,14 @@ ALL_SERIES = {
 # if it goes under, and never take liquidity.
 # KALSHI_MARKET_SET=all brings back the NFL markets and MLB HR.
 PILOT_TYPES = ("corners",)
-KALSHI_MARKET_SET = os.getenv("KALSHI_MARKET_SET", "pilot")      # "pilot" | "all"
+NFL_TYPES = ("nfl_first_td", "nfl_attd")   # priced from FanDuel alone
+KALSHI_MARKET_SET = os.getenv("KALSHI_MARKET_SET", "pilot")      # "pilot" | "nfl" | "all"
 KALSHI_SERIES = (ALL_SERIES if KALSHI_MARKET_SET == "all"
-                 else {t: ALL_SERIES[t] for t in PILOT_TYPES})
+                 else {t: ALL_SERIES[t] for t in
+                       (NFL_TYPES if KALSHI_MARKET_SET == "nfl" else PILOT_TYPES)})
+# Only games on today's US Eastern date (run_phase1.py --today). Also limits what
+# the odds vendor returns, and so what it bills.
+TODAY_ONLY = os.getenv("TODAY_ONLY", "") == "1"
 
 # Which side we bid, per market type (one-way). Yardage: we sell the
 # milestone overs retail likes (bid NO), like holding "under 40 yards".
@@ -85,6 +90,9 @@ VENDOR = os.getenv("ODDS_VENDOR", "mock")               # "mock" | "sportsgameod
 VENDOR_API_KEY = os.getenv("ODDS_VENDOR_KEY", "")
 # SportsGameOdds base URL. Point it at a local mock (e.g. Prism serving the spec
 # from SportsGameOdds' Python SDK, http://127.0.0.1:4010) to test without a key.
+# Stop after this many games returned in one run: SGO bills per game, and the free
+# plan allows 2,500 a month (and 10 requests a minute). Raise it on a paid plan.
+SGO_MAX_GAMES = int(os.getenv("SGO_MAX_GAMES", "500"))
 SGO_BASE_URL = os.getenv("SGO_BASE_URL", "https://api.sportsgameodds.com/v2")
 SHARP_BOOKS = ["pinnacle", "circa", "bookmaker"]
 RETAIL_BOOKS = ["draftkings", "fanduel"]
