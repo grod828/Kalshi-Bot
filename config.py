@@ -3,9 +3,10 @@ Everything your friends might want to tweak lives here or in quoting.Config."""
 import os
 
 # ---- Kalshi ----
-KALSHI_ENV = os.getenv("KALSHI_ENV", "demo")            # "demo" | "prod"
-KALSHI_KEY_ID = os.getenv("KALSHI_KEY_ID", "")
-KALSHI_PRIVATE_KEY_PATH = os.getenv("KALSHI_PK_PATH", "kalshi_private_key.pem")
+# Order placing is demo-only (kalshi_client.DEMO_HOST). Your private key stays in a
+# file on your own machine; never commit it (.gitignore covers *.pem and *.key).
+KALSHI_DEMO_KEY_ID = os.getenv("KALSHI_DEMO_KEY_ID", "")
+KALSHI_DEMO_KEY_PATH = os.getenv("KALSHI_DEMO_KEY_PATH", "kalshi_demo.key")
 
 # Where Phase 1 gets its Kalshi market list: "mock" (fixture, offline) or
 # "live" (public GET /events — read-only, no key, places nothing).
@@ -109,6 +110,16 @@ LINEUP_RISK_WINDOW_H = 4
 LINEUP_WINDOW_EXTRA_EDGE = 0.01      # +1c min_edge inside the risk window
 LINEUP_RISK_TYPES = {"mlb_hr", "nfl_rush_yds", "nfl_rec_yds", "nfl_first_td", "nfl_attd"}
                                      # player props only; not whole-game corners
+
+# ---- Demo order placing (order_manager.py, run_demo.py) ----
+ORDER_PREFIX = "kb-"             # client_order_id prefix; we never touch other orders
+ORDER_TTL_S = 600                # every order expires by itself after this, or at the
+                                 # kickoff pull if sooner: covers a crash or lost connection
+ORDER_RENEW_S = 120              # replace an order this close to its own expiry
+DEMO_LOOP_SECONDS = 60           # the free odds plan can't take a 10s loop
+MAX_FAILED_PASSES = 3            # failed passes in a row before the bot stops
+MAX_DRAWDOWN = 0.15              # stop if equity falls this far from the run's start
+STOP_FILE = "STOP"               # create this file to pull everything and stop
 
 # ---- Refresh loop (run_phase1.py --loop) ----
 # A pass STARTS every LOOP_SECONDS (fixed schedule, not sleep-after-pass).

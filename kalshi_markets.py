@@ -25,6 +25,8 @@ Pure stdlib (urllib) to keep the zero-install promise.
 """
 from __future__ import annotations
 
+import dataclasses
+import datetime as dt
 import json
 import re
 import time
@@ -71,8 +73,25 @@ def corners_line(market: dict) -> float | None:
     return None
 
 
+def kickoff_ts(market: dict) -> float | None:
+    """Kalshi gives an expected END, 3 hours after the scheduled start. Checked Dec 24
+    2026 against ESPN's schedule for EPL, La Liga and NFL games: all matched. The audit
+    uses the earlier of this and the vendor's kickoff."""
+    try:
+        end = dt.datetime.fromisoformat(market["occurrence_datetime"].replace("Z", "+00:00"))
+        return end.timestamp() - 3 * 3600
+    except (KeyError, AttributeError, ValueError):
+        return None
+
+
 def event_to_keys(market_type: str, event: dict) -> dict[str, MarketKey]:
     """One Kalshi event (with nested markets) -> {ticker: MarketKey}."""
+    out = _event_to_keys(market_type, event)
+    starts = {m["ticker"]: kickoff_ts(m) for m in event.get("markets", [])}
+    return {t: dataclasses.replace(k, start_ts=starts[t]) for t, k in out.items()}
+
+
+def _event_to_keys(market_type: str, event: dict) -> dict[str, MarketKey]:
     date = parse_event_date(event.get("event_ticker", ""))
     if not date:
         return {}

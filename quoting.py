@@ -149,6 +149,22 @@ def compute_quote(
                  f"counterparty pays {100-price}c vs DK/FD {round(retail*100)}c", fee)
 
 
+@dataclass(frozen=True)
+class Desired:
+    """An order we want resting right now."""
+    ticker: str
+    side: str
+    price_cents: int
+    contracts: int
+    loss: float          # worst case per contract in dollars, fee included
+    game: str
+    pull_ts: float       # must be gone by then
+
+    @property
+    def risk(self) -> float:
+        return self.contracts * self.loss
+
+
 def quote_window(start_ts: float | None, now: float, market_type: str) -> tuple[str, float]:
     """(why we may not quote now, or "", extra edge required). Pre-game only:
     opens QUOTE_OPEN_HOURS_BEFORE_START before the game, everything is pulled
