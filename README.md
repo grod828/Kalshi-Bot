@@ -213,6 +213,28 @@ every listed market resolves No.
 - **Fees:** this series **charges maker fees** (`quadratic_with_maker_fees`). At typical
   NO prices of 85–95¢ that's about 0.1–0.25¢ a contract, already netted out.
 
+### Versus Kalshi's own book (`book.py`)
+
+Every live pass compares each priced line with Kalshi's best bid and ask (they arrive
+with the market list, so it costs no extra request) and logs it to `book_log`:
+
+- **Position** of the order we'd post: `best` (first in line), `joins`, `behind`, or
+  `crosses` (it would fill at once and make us a taker; order code must not send it).
+- **Edge if first:** what we'd keep after fees by paying 1¢ more than the best order. It
+  ignores FanDuel's price as a limit, so it shows where Kalshi itself leaves room.
+
+What live data showed on Dec 24 2026:
+
+| | NFL touchdowns (Texans at Eagles) | Corners (11 open EPL / La Liga games) |
+|---|---|---|
+| Bid-ask gap | 1¢ on every line | median 6¢ (2-11¢) |
+| Room to be first in line | none | 53 of 55 lines have a gap of 3¢ or more |
+
+Corners trade late: 940 contracts in total across those 55 lines days ahead, but a median
+of about 20,600 per finished EPL game (80 games). In the 6 latest EPL games a median of
+about 9,300 traded before kickoff (estimated as 2 hours before the market closed), mostly
+in the last 6 hours.
+
 ### Matching (`mapping.py`, `team_aliases.py`)
 
 - Matchups are split into teams. Each side is normalized (accents, punctuation, club
@@ -235,6 +257,7 @@ What it does: devigs Pinnacle/Circa/BookMaker (mock feed), builds weighted conse
 - `ladders.py` — NFL yardage ladders: lognormal fitted to the sharp lines prices every Kalshi rung
 - `pricing.py` also devigs one-sided multi-outcome fields (`devig_field`, `field_consensus`) for first TD scorer
 - `volatility.py` — per-market regime from recorded fair values: Chaikin spike → pull, ATR (trending) or Bollinger (ranging) → extra edge
+- `book.py` — our price vs Kalshi's best bid/ask: position in line, edge if first
 - `fees.py` — Kalshi fee math; edges and sizing are measured **after** fees (see below)
 - `quoting.py` — quote band + bankroll sizing + outlier guards: no quote if edge > 8¢ (`max_edge`) or the sharps disagree by > 4¢ (`max_sharp_spread`); `Config` holds all knobs
 - `mapping.py` — Kalshi↔vendor ticker matching: normalize → exact → fuzzy → overrides.csv; unmatched and ambiguous lines never trade

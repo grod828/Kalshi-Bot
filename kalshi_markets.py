@@ -32,6 +32,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
+import book
 import config
 from fees import WORST_CASE, FeeSchedule, schedule_from_api
 from mapping import MarketKey
@@ -139,7 +140,8 @@ def _get(url: str, retries: int = 4, timeout: float = 30,
 class LiveKalshiMarkets:
     """Drop-in for MockKalshiMarkets: .fetch() -> {ticker: MarketKey}.
     After fetch(), .fees maps each ticker to its Kalshi FeeSchedule
-    (series fee_type/fee_multiplier, with event overrides applied)."""
+    (series fee_type/fee_multiplier, with event overrides applied) and .books
+    maps it to Kalshi's best bid/ask (same response, no extra request)."""
 
     def __init__(self, env: str = "", series: dict[str, list[str]] | None = None,
                  pause_s: float = 0.25, verbose: bool = True):
@@ -147,6 +149,7 @@ class LiveKalshiMarkets:
         self.series = series or config.KALSHI_SERIES
         self.pause_s, self.verbose = pause_s, verbose
         self.fees: dict[str, FeeSchedule] = {}
+        self.books: dict[str, book.Book] = {}      # ticker -> top of book
 
     def series_info(self, series_ticker: str) -> dict:
         """GET /series/{t}, cached for config.SERIES_INFO_TTL_S (fees rarely change
@@ -192,6 +195,8 @@ class LiveKalshiMarkets:
                     sched = schedule_from_api(series, ev) if series else WORST_CASE
                     out.update(keys)
                     self.fees.update({t: sched for t in keys})
+                    self.books.update({m["ticker"]: book.from_market(m)
+                                       for m in ev.get("markets", []) if m["ticker"] in keys})
                 if self.verbose:
                     fee = (f"fees {series.get('fee_type')} x{series.get('fee_multiplier')}"
                            if series else "fees unknown")

@@ -14,6 +14,7 @@ import sqlite3
 import time
 from collections import defaultdict
 
+import book
 import config
 from ladders import fit_ladder
 from mapping import Mapping, MarketKey, ladder_group
@@ -36,6 +37,11 @@ CREATE INDEX IF NOT EXISTS fair_history_ticker ON fair_history (kalshi_ticker, t
 CREATE TABLE IF NOT EXISTS vol_log (
   ts REAL, kalshi_ticker TEXT, regime TEXT, indicator TEXT, value REAL,
   extra_edge REAL, bars INT
+);
+CREATE TABLE IF NOT EXISTS book_log (
+  ts REAL, kalshi_ticker TEXT, market_type TEXT, side TEXT, our_price INT,
+  best_bid REAL, best_ask REAL, position TEXT, edge_to_lead REAL, min_edge REAL,
+  volume REAL
 );
 CREATE TABLE IF NOT EXISTS band_log (
   ts REAL, kalshi_ticker TEXT, vendor_id TEXT, market_type TEXT,
@@ -170,6 +176,7 @@ def run_audit_pass(
     fees_by_ticker: dict | None = None,         # ticker -> fees.FeeSchedule
     vendor_markets: dict | None = None,         # vendor_id -> MarketKey (ladders)
     ts: float | None = None,                    # pass time (tests replay history)
+    books: dict | None = None,                  # ticker -> book.Book (live runs)
 ) -> dict:
     """fees_by_ticker: real Kalshi fee schedules (live runs). Tickers without
     one use strat.fees, the worst-case assumption.
@@ -252,6 +259,16 @@ def run_audit_pass(
         q = compute_quote(fair, retail, config.QUOTE_SIDE.get(mtype, side), budget, line_cfg,
                           sharp_spread=spread, fees=fees_by_ticker.get(m.kalshi_ticker))
         quotable = int(q is not None and q.contracts > 0)
+        kbook = (books or {}).get(m.kalshi_ticker)
+        if kbook:
+            our_side = config.QUOTE_SIDE.get(mtype, side)
+            sched = fees_by_ticker.get(m.kalshi_ticker) or strat.fees
+            cmp = book.compare(kbook, our_side, q.price_cents if quotable else None, fair,
+                               lambda p: sched.per_contract(p, strat.fee_role))
+            con.execute("INSERT INTO book_log VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+                        (ts, m.kalshi_ticker, mtype, our_side, q.price_cents if quotable else None,
+                         cmp.bid, cmp.ask, cmp.position, cmp.edge_to_lead, line_cfg.min_edge,
+                         kbook.volume))
         ev["quotable"] += quotable
         con.execute(
             "INSERT INTO band_log VALUES (?,?,?,?,?,?,?,?,?,?,?)",
@@ -271,6 +288,38 @@ def run_audit_pass(
                      st["unmatched"], st["sharp"], st["retail"]))
     con.commit()
     return by_type
+
+
+def book_report(con: sqlite3.Connection, max_lines: int = 8) -> str:
+    """Latest pass vs Kalshi's own book: would our orders lead, and where is
+    there room to lead and still keep the minimum edge?"""
+    rows = con.execute(
+        "SELECT market_type, kalshi_ticker, side, our_price, best_bid, best_ask, position, "
+        "edge_to_lead, min_edge, volume FROM book_log "
+        "WHERE ts = (SELECT MAX(ts) FROM coverage)").fetchall()
+    if not rows:
+        return ""
+    cents = lambda c: "none" if c is None else f"{c:g}c"
+    out = ["--- VS KALSHI'S BOOK (latest pass) ---"]
+    for mt in sorted({r[0] for r in rows}):
+        rs = [r for r in rows if r[0] == mt]
+        side = rs[0][2].upper()
+        pos = {p: sum(r[6] == p for r in rs) for p in book.POSITIONS}
+        posted = sum(pos.values())
+        gaps = sorted(r[5] - r[4] for r in rs if None not in (r[4], r[5]))
+        room = [r for r in rs if r[7] is not None and r[7] >= r[8] - 1e-9]
+        out.append(f"{mt}: {len(rs)} priced lines, we'd bid {side} on {posted}"
+                   + (": " + ", ".join(f"{n} {p}" for p, n in pos.items() if n) if posted else ""))
+        if gaps:
+            out.append(f"  Kalshi bid-ask gap: median {gaps[len(gaps) // 2]:g}c, "
+                       f"widest {gaps[-1]:g}c")
+        out.append(f"  could be first in line and keep our minimum edge: {len(room)} of {len(rs)}")
+        show = sorted((r for r in rs if r[7] is not None), key=lambda r: -r[7])[:max_lines]
+        for _, t, _, ours, bid, ask, p, edge, _, vol in show:
+            out.append(f"    {t:46s} Kalshi {side} {cents(bid)}/{cents(ask)}  "
+                       f"ours {cents(ours)}{' (' + p + ')' if p else ''}  "
+                       f"edge if first {edge * 100:+.1f}c  volume {vol:,.0f}")
+    return "\n".join(out)
 
 
 def period_start(game_date: str, per: str) -> str:
