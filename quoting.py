@@ -4,15 +4,19 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass
 
+import config
 from fees import WORST_CASE, FeeSchedule
 from pricing import BookQuote, american_to_prob, improve_odds
 
 
 @dataclass
 class Config:
-    bankroll: float = 50_000.0
+    bankroll: float = 200_000.0
     reserve_frac: float = 0.20        # never deployed
-    event_risk_frac: float = 0.02     # max worst-case loss per event
+    # Max worst-case loss per GAME, all markets together (cap_game_risk). 1% =
+    # $2,000: about quarter-Kelly at a 2-4c edge, and ~5,000 contracts, already
+    # half of what a typical EPL game's corners trade before kickoff.
+    event_risk_frac: float = 0.01
     lines_per_event_hr: int = 4       # HR prop lines quoted per game
     min_edge: float = 0.02            # keep >= 2c vs fair, after fees: the floor for EVERY market
     improvement: float = 0.01         # beat DK/FD by >= 1c
@@ -143,6 +147,37 @@ def compute_quote(
                  f"quote {side.upper()} {price}c x{contracts} | edge {edge:.3f} "
                  f"after {fee*100:.2f}c fee | "
                  f"counterparty pays {100-price}c vs DK/FD {round(retail*100)}c", fee)
+
+
+def quote_window(start_ts: float | None, now: float, market_type: str) -> tuple[str, float]:
+    """(why we may not quote now, or "", extra edge required). Pre-game only:
+    opens QUOTE_OPEN_HOURS_BEFORE_START before the game, everything is pulled
+    QUOTE_PULL_MIN_BEFORE_START before it. No known start time -> no quote."""
+    if start_ts is None:
+        return "outside quoting window: start time unknown", 0.0
+    left = start_ts - now
+    if left <= config.QUOTE_PULL_MIN_BEFORE_START * 60:
+        return "outside quoting window: pulled for game start", 0.0
+    if left > config.QUOTE_OPEN_HOURS_BEFORE_START * 3600:
+        return "outside quoting window: not open yet", 0.0
+    lineup = (market_type in config.LINEUP_RISK_TYPES
+              and left <= config.LINEUP_RISK_WINDOW_H * 3600)
+    return "", config.LINEUP_WINDOW_EXTRA_EDGE if lineup else 0.0
+
+
+def cap_game_risk(orders: list[tuple[int, float, bool]], budget: float) -> list[int]:
+    """Contracts for ONE game's orders so its worst case fits the budget.
+    orders: (contracts, max loss per contract incl. fee, is_field). Lines on a
+    game can all lose together, so their losses add up; in a field market
+    (first TD scorer) only one NO can lose, so just the largest counts.
+    Over budget, every order is scaled down by the same share."""
+    def worst(ns):
+        risk = [(n * loss, f) for n, (_, loss, f) in zip(ns, orders)]
+        return (sum(r for r, f in risk if not f)
+                + max((r for r, f in risk if f), default=0.0))
+    ns = [n for n, _, _ in orders]
+    total = worst(ns)
+    return ns if total <= budget else [int(n * budget / total) for n in ns]
 
 
 def size_ladder(

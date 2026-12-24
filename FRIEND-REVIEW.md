@@ -10,17 +10,17 @@ priced from FanDuel.** Also built: MLB player HRs, NFL first TD and anytime TD,
 NFL rushing/receiving yardage ladders,
 **pre-game only** — all quotes pulled at game start, nothing in-play.
 Fair value = weighted no-vig consensus of Pinnacle/Circa/BookMaker. Quote only when
-the counterparty beats DK/FD by ≥1¢ AND we keep ≥2¢ vs fair. $50k bankroll,
-$1,000 worst-case per event, corners ladder = one correlated risk bucket.
-Quoting window in `config.py`: open 12h before start, hard-pull at start, +1¢
-min_edge during the lineup-risk window (last 4h).
+the counterparty beats DK/FD by ≥1¢ AND we keep ≥2¢ vs fair. $200k bankroll,
+$2,000 (1%) worst-case per game, all lines and markets on it counted together.
+Quoting window in `config.py`: open 12h before start, pull 2 min before start, +1¢
+min_edge on player props in the lineup-risk window (last 4h).
 
 ## File map (read in this order)
 
 | File | What it does | Key decisions to critique |
 |---|---|---|
 | `pricing.py` | Devig (mult + power), consensus, isotonic ladder smoothing | Book weights 50/30/20; 120s staleness; multiplicative default |
-| `quoting.py` | Quote band + sizing + outlier guards | min_edge 2¢, improvement 1¢, quote at bottom of band, 2%/event; refuse if edge > 8¢ or sharps disagree by > 4¢ |
+| `quoting.py` | Quote band + sizing + outlier guards | min_edge 2¢, improvement 1¢, quote at bottom of band, 1%/game; refuse if edge > 8¢ or sharps disagree by > 4¢ |
 | `mapping.py` + `team_aliases.py` | Kalshi↔vendor ticker matching | 0.82 fuzzy threshold; unmatched or ambiguous (doubleheaders) = never trade; Kalshi dates games in US Eastern |
 | `audit.py` + `run_phase1.py` | Coverage + band-frequency study, SQLite | 30% quotable gate; ≥20 events/day gate |
 | `kalshi_client.py` | RSA-PSS signing, demo env, dry-run | — |
@@ -106,7 +106,7 @@ min_edge during the lineup-risk window (last 4h).
     all markets on the same player in one bucket (like the corners ladder).
 
 **Risk / sizing**
-17. 2% of bankroll worst-case per event, 40 concurrent — sane or aggressive?
+17. 1% of a $200k bankroll ($2,000) worst-case per game, up to 80 at once — sane or aggressive?
     (Pre-game-only means capital locks up from fill until settlement — did
     settlement lag ever constrain your deployable bankroll?)
 18. What's your kill-switch list? Ours: feed silence >60s, reconciliation

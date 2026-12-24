@@ -71,7 +71,7 @@ class AuditBookTests(unittest.TestCase):
         vendor = {"v": MarketKey("corners", "Aston Villa vs Leeds United", 7.5, "2026-12-26")}
         quotes = {"v": {"fanduel": BookQuote("fanduel", -320, 240, ts=1000.0)}}
         audit.run_audit_pass(match_markets(kalshi, vendor, overrides={}), kalshi, quotes,
-                             StratConfig(), con, vendor_markets=vendor, ts=1000.0, books=books,
+                             StratConfig(), con, enforce_window=False, vendor_markets=vendor, ts=1000.0, books=books,
                              fees_by_ticker={AVL["ticker"]: FeeSchedule("quadratic", 1.0, "s")})
         return con
 

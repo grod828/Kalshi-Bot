@@ -140,7 +140,7 @@ class FanDuelPricingTests(unittest.TestCase):
             books["draftkings"] = BookQuote("draftkings", dk_odds, None, ts=ts)
         maps = match_markets(self.kalshi, self.vendor, overrides={})
         fees = {t: NO_MAKER_FEE for t in self.kalshi}
-        st = audit.run_audit_pass(maps, self.kalshi, {"v1": books}, StratConfig(), self.con,
+        st = audit.run_audit_pass(maps, self.kalshi, {"v1": books}, StratConfig(), self.con, enforce_window=False,
                                   fees_by_ticker=fees, vendor_markets=self.vendor, ts=ts)
         row = self.con.execute("SELECT fair, quotable, reason FROM band_log WHERE ts = ?",
                                (ts,)).fetchone()
@@ -175,7 +175,7 @@ class FanDuelPricingTests(unittest.TestCase):
         self.kalshi = dict(self.kalshi)
         books = {"v1": {"fanduel": BookQuote("fanduel", 125, None, ts=ts - 500)}}
         maps = match_markets(self.kalshi, self.vendor, overrides={})
-        st = audit.run_audit_pass(maps, self.kalshi, books, StratConfig(), self.con,
+        st = audit.run_audit_pass(maps, self.kalshi, books, StratConfig(), self.con, enforce_window=False,
                                   vendor_markets=self.vendor, ts=ts)["nfl_attd"]
         self.assertIn("stale FanDuel price", st["skipped"])
 
@@ -218,7 +218,7 @@ class CornersPilotTests(unittest.TestCase):
     def run_pass(self, over, under):
         books = {"v": {"fanduel": BookQuote("fanduel", over, under, ts=self.T0)}}
         maps = match_markets(self.kalshi, self.vendor, overrides={})
-        st = audit.run_audit_pass(maps, self.kalshi, books, StratConfig(), self.con,
+        st = audit.run_audit_pass(maps, self.kalshi, books, StratConfig(), self.con, enforce_window=False,
                                   fees_by_ticker={t: NO_MAKER_FEE for t in self.kalshi},
                                   vendor_markets=self.vendor, ts=self.T0)["corners"]
         return st, self.con.execute("SELECT fair, quotable, reason FROM band_log").fetchone()

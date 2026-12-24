@@ -148,7 +148,7 @@ class FirstTdAuditTests(unittest.TestCase):
 
     def run_pass(self):
         maps = match_markets(self.kalshi, self.vendor, overrides={})
-        st = audit.run_audit_pass(maps, self.kalshi, self.quotes, StratConfig(), self.con,
+        st = audit.run_audit_pass(maps, self.kalshi, self.quotes, StratConfig(), self.con, enforce_window=False,
                                   vendor_markets=self.vendor)
         rows = {t: (fair, n, reason) for t, fair, n, reason in self.con.execute(
             "SELECT kalshi_ticker, fair, would_quote_contracts, reason FROM band_log")}

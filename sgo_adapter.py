@@ -134,6 +134,7 @@ def parse_events(events: list[dict], fetched_at: float | None = None,
         if status.get("started") or status.get("cancelled") or not status.get("startsAt"):
             continue                                    # pre-game only
         date = kalshi_game_date(status["startsAt"])
+        start = dt.datetime.fromisoformat(status["startsAt"].replace("Z", "+00:00")).timestamp()
         eid = ev.get("eventID", "")
         teams = ev.get("teams") or {}
         name_of = lambda side: ((teams.get(side) or {}).get("names") or {}).get("long", "")
@@ -169,7 +170,8 @@ def parse_events(events: list[dict], fetched_at: float | None = None,
                     if odds is None or (ladder and line is None):
                         continue
                     vid = f"sgo:{eid}:{mtype}:{ent}:{line}"
-                    markets.setdefault(vid, MarketKey(mtype, entity, line, date, event_id=eid))
+                    markets.setdefault(vid, MarketKey(mtype, entity, line, date, event_id=eid,
+                                                       start_ts=start))
                     key = "yes" if side in YES_SIDES else "no" if side in NO_SIDES else None
                     if key:
                         sides.setdefault(vid, {}).setdefault(book, {})[key] = odds

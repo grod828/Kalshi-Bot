@@ -120,7 +120,7 @@ class LadderAuditTests(unittest.TestCase):
 
     def run_pass(self):
         maps = match_markets(self.kalshi, self.vendor, overrides={})
-        st = audit.run_audit_pass(maps, self.kalshi, self.quotes, StratConfig(), self.con,
+        st = audit.run_audit_pass(maps, self.kalshi, self.quotes, StratConfig(), self.con, enforce_window=False,
                                   vendor_markets=self.vendor)
         rows = {t: (fair, q, reason) for t, fair, q, reason in self.con.execute(
             "SELECT kalshi_ticker, fair, quotable, reason FROM band_log")}

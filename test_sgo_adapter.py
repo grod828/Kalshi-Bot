@@ -238,7 +238,7 @@ class EndToEndTests(unittest.TestCase):
         self.assertEqual(maps[0].status, "exact")    # DK milestone exists at 39.5
         con = sqlite3.connect(":memory:")
         con.executescript(audit.SCHEMA)
-        st = audit.run_audit_pass(maps, kalshi, quotes, StratConfig(), con,
+        st = audit.run_audit_pass(maps, kalshi, quotes, StratConfig(), con, enforce_window=False,
                                   vendor_markets=markets)["nfl_rush_yds"]
         self.assertEqual((st["sharp"], st["modeled"], st["retail"]), (1, 1, 1))
         reason, = con.execute("SELECT reason FROM band_log").fetchone()
