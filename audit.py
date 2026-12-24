@@ -9,6 +9,8 @@ against settlement (the poor man's markout).
 from __future__ import annotations
 
 import dataclasses
+import math
+import re
 import datetime as dt
 import sqlite3
 import time
@@ -21,7 +23,7 @@ from mapping import Mapping, MarketKey, ladder_group
 from pricing import BookQuote, american_to_prob, consensus_fair, field_consensus, sharp_spread
 import volatility
 from quoting import Config as StratConfig
-from quoting import cap_game_risk, compute_quote, quote_window
+from quoting import Desired, cap_game_risk, compute_quote, quote_window
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS coverage (
@@ -166,6 +168,16 @@ def _field_inputs(vendor_id: str, vendor_markets: dict, vendor_quotes: dict, cac
     return fair, spread, retail, ""
 
 
+def kickoff(kmk: MarketKey, vmk: MarketKey | None) -> float | None:
+    """The earlier of Kalshi's and the vendor's start time; None if neither has one."""
+    known = [k.start_ts for k in (kmk, vmk) if k is not None and k.start_ts is not None]
+    return min(known) if known else None
+
+
+def m_filled(row: tuple, filled: dict) -> int:
+    return math.ceil(filled.get(row[0].kalshi_ticker, 0))
+
+
 def run_audit_pass(
     mappings: list[Mapping],
     kalshi_markets: dict,                       # ticker -> MarketKey
@@ -178,6 +190,9 @@ def run_audit_pass(
     ts: float | None = None,                    # pass time (tests replay history)
     books: dict | None = None,                  # ticker -> book.Book (live runs)
     enforce_window: bool = True,                # False: research only, price any game
+    filled: dict | None = None,                 # ticker -> contracts we already hold
+    risk_used: dict | None = None,              # game_id -> dollars already at risk
+    desired: list | None = None,                # filled with quoting.Desired orders
 ) -> dict:
     """fees_by_ticker: real Kalshi fee schedules (live runs). Tickers without
     one use strat.fees, the worst-case assumption.
@@ -256,8 +271,8 @@ def run_audit_pass(
                          f"NO QUOTE: Chaikin volatility +{vol.value:.0f}%: pulled"))
             continue
         if enforce_window:
-            vmk = (vendor_markets or {}).get(m.vendor_id)
-            closed, lineup_extra = quote_window(vmk.start_ts if vmk else None, ts, mtype)
+            start = kickoff(kmk, (vendor_markets or {}).get(m.vendor_id))
+            closed, lineup_extra = quote_window(start, ts, mtype)
             if closed:                       # history above still warms up volatility
                 st["skipped"][closed] = st["skipped"].get(closed, 0) + 1
                 continue
@@ -272,22 +287,35 @@ def run_audit_pass(
     # Cap each GAME's worst case across all its lines and markets, then log.
     by_game: dict[str, list[int]] = defaultdict(list)
     for i, (_, mtype, kmk, _, _, q, _) in enumerate(priced):
+        if q is not None and filled and m_filled(priced[i], filled):
+            priced[i] = priced[i][:5] + (dataclasses.replace(
+                q, contracts=max(0, q.contracts - m_filled(priced[i], filled))),) + priced[i][6:]
+            q = priced[i][5]
         if q is not None and q.contracts > 0:
             by_game[game_id(config.SPORT_OF.get(mtype, mtype), kmk.event())].append(i)
     contracts = [q.contracts if q else 0 for *_, q, _ in priced]
-    for idx in by_game.values():
+    for game, idx in by_game.items():
         orders = [(priced[i][5].contracts, priced[i][5].price_cents / 100 + priced[i][5].fee,
                    priced[i][1] in config.FIELD_TYPES) for i in idx]
-        for i, n in zip(idx, cap_game_risk(orders, strat.event_budget)):
+        for i, n in zip(idx, cap_game_risk(
+                orders, max(0.0, strat.event_budget - (risk_used or {}).get(game, 0.0)))):
             contracts[i] = n
+            if desired is not None and n > 0:
+                m, mtype, kmk, _, _, q, _ = priced[i]
+                start = kickoff(kmk, (vendor_markets or {}).get(m.vendor_id))
+                desired.append(Desired(
+                    m.kalshi_ticker, q.side, q.price_cents, n, q.price_cents / 100 + q.fee, game,
+                    start - config.QUOTE_PULL_MIN_BEFORE_START * 60 if start else 0.0))
 
     for (m, mtype, kmk, ev, fair, q, line_cfg), n in zip(priced, contracts):
         quotable = int(n > 0)
         ev["quotable"] += quotable
         reason = q.reason if q else "no retail/sharp data"
-        if q and n < q.contracts:
-            reason = (reason.replace(f"x{q.contracts} |", f"x{n} |") + " | cut by the per-game cap"
-                      if n else "NO QUOTE: per-game cap leaves no room")
+        if q and reason.startswith("quote "):        # size after fills and the game cap
+            cut = n < q.contracts
+            reason = (re.sub(r"x\d+ \|", f"x{n} |", reason) + (" | cut by the per-game cap" if cut else "")
+                      if n else "NO QUOTE: " + ("per-game cap leaves no room" if cut
+                                                else "already filled to full size"))
         kbook = (books or {}).get(m.kalshi_ticker)
         if kbook:
             our_side = config.QUOTE_SIDE.get(mtype, side)

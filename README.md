@@ -9,6 +9,7 @@ python run_phase1.py --loop       # a pass every 10s (LOOP_SECONDS); --loop N ov
 python run_phase1.py --report     # gate report from accumulated SQLite data
 python run_phase1.py --live       # same audit against REAL Kalshi markets (public API, no key)
 python kalshi_markets.py          # just list what Kalshi has open right now
+python run_demo.py --dry --practice   # the demo-site order bot, plan only (sends nothing)
 python -m unittest -v             # all tests (offline): live-market parser + quoting guards
 ```
 
@@ -220,9 +221,9 @@ every listed market resolves No.
   In first TD scorer only one NO can lose, so only the largest counts. Over the cap,
   every order shrinks by the same share. Why 1%: about a quarter-Kelly stake at a 2-4¢
   edge, and about 5,000 contracts, already half of what a typical EPL game's corners
-  trade before kickoff. Fills aren't tracked yet, so the cap covers one pass's orders.
+  trade before kickoff. On the demo site, filled contracts count against it too.
 - **Window:** quotes open 12 hours before kickoff and are pulled 2 minutes before it. The
-  kickoff time comes from the odds vendor; if it's missing, the line is never quoted.
+  kickoff is the earlier of the odds vendor's and Kalshi's; with neither, never quoted.
   Player props need +1¢ edge in the last 4 hours (lineup news); corners don't.
 - `--any-time` prices games outside the window too, for research only.
 
@@ -280,7 +281,10 @@ What it does: devigs Pinnacle/Circa/BookMaker (mock feed), builds weighted conse
 - `audit.py` / `run_phase1.py` — coverage + band-frequency study into SQLite, with a two-part pass/fail gate report (events/day + quotable)
 - `config.py` — keys, series tickers, books, thresholds (env-var overridable)
 - `mock_feed.py` — mock sharp + DK/FD odds for `main.py`
-- `kalshi_client.py` — RSA-PSS signed Kalshi client, demo env by default
+- `kalshi_client.py` — signed order client, demo site only
+- `order_manager.py` — keeps resting orders matching the prices we want; tracks fills
+- `run_demo.py` — the demo-site bot: loop, stop conditions, cancel-all
+- `practice.py` — made-up FanDuel corners odds for exercising the order code
 - `kalshi_markets.py` — live Kalshi market discovery (public, read-only) → `MarketKey`s
 - `main.py` — the demo
 - `FRIEND-REVIEW.md` — review packet: decisions to critique + questions for experienced operators
@@ -301,13 +305,48 @@ per order. Takers pay 0.07; makers pay 0.0175, but **only on series whose fee ty
   quotes pay no fee. Rates are from public fee guides; Kalshi's fee schedule is the
   source of truth.
 
-## Going from dry-run to Kalshi demo orders
+## Placing orders on Kalshi's demo site (`run_demo.py`)
 
-1. Create a demo account + API key at Kalshi's demo environment; download the RSA private key
-2. `pip install cryptography requests`
-3. In `main.py`: `DRY_RUN = False`, set `KEY_ID`, `PRIVATE_KEY_PATH`
-4. Replace mock tickers with real ones from `client.get_markets(series_ticker=...)`
+Mock money only. The demo host is a constant and no setting points it at real money;
+Kalshi's demo and production keys are separate too.
 
-## Not in this PoC (phase 2)
+```
+python run_demo.py --dry --practice     # what it would do: no key, sends nothing
+python run_demo.py --practice           # places and manages corners orders on the demo site
+python run_demo.py                      # real odds (ODDS_VENDOR=sportsgameodds)
+```
 
-Kalshi WebSocket book/fill tracking, requote/pull loop, position reconciliation, kill switch, persistence, and a check that a quote won't cross Kalshi's book (which would make it a taker and pay the taker fee).
+**Setup:** make an account at https://demo.kalshi.co, create an API key in its account
+settings, and save the private key as `kalshi_demo.key` in this folder (git ignores
+`*.key`). Then `pip install cryptography` and set `KALSHI_DEMO_KEY_ID`
+(`KALSHI_DEMO_KEY_PATH` if the file is elsewhere). For a first run, add
+`--max 5 --passes 3`.
+
+**Practice odds** are made up from Kalshi's own production prices plus typical vig, because
+the free odds plan has no EPL or La Liga. They exercise the order code and say nothing
+about profit. With real odds, every pass bills the odds plan for each game it returns.
+
+**Each pass** reads what's resting and filled, prices the lines, then cancels what's wrong
+and places what's missing. An order already at the right price is left alone, and a
+smaller size is a decrease, so it keeps its place in line.
+
+**Safety rules**
+- Every order is `post_only`: Kalshi rejects it rather than let it fill at once. We also
+  skip it ourselves if it would cross the demo book.
+- Every order expires by itself after 10 minutes, or at the kickoff pull if sooner. That
+  covers a crash or a lost connection.
+- Fills count against the $2,000 per game and shrink the next order. They're kept in
+  `demo_orders.sqlite`, so a restart remembers them.
+- If a new order gets no clear reply, that market waits until Kalshi shows what happened.
+- Only orders the bot placed are touched (`client_order_id` starts with `kb-`).
+- It cancels everything and stops on Ctrl-C, a file called `STOP`, 3 failed passes in a
+  row, or equity down 15% from the run's start. It also goes flat after any failed pass.
+
+**Limits:** demo prices and fills aren't like the real site's, and its corners books are
+empty, so expect few fills. In first TD scorer, resting orders are added up against the cap
+even though only one can lose, so fewer rest than the pricing allows.
+
+## Not built yet
+
+WebSocket feeds (prices and fills are polled once a pass), selling a position back, a
+faster loop than the odds plan allows, and any real-money trading.

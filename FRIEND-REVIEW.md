@@ -23,7 +23,8 @@ min_edge on player props in the lineup-risk window (last 4h).
 | `quoting.py` | Quote band + sizing + outlier guards | min_edge 2¢, improvement 1¢, quote at bottom of band, 1%/game; refuse if edge > 8¢ or sharps disagree by > 4¢ |
 | `mapping.py` + `team_aliases.py` | Kalshi↔vendor ticker matching | 0.82 fuzzy threshold; unmatched or ambiguous (doubleheaders) = never trade; Kalshi dates games in US Eastern |
 | `audit.py` + `run_phase1.py` | Coverage + band-frequency study, SQLite | 30% quotable gate; ≥20 events/day gate |
-| `kalshi_client.py` | RSA-PSS signing, demo env, dry-run | — |
+| `kalshi_client.py` | Signed order client, demo site only | Every order post-only, 10-min expiry |
+| `order_manager.py` + `run_demo.py` | Place, reprice, cancel, track fills; stop conditions | Cancel-then-place instead of amend; keep an order if ≥ half the wanted size is left |
 | `vendor_adapter.py` | Vendor interface + mock | The contract a real adapter must satisfy |
 | `main.py` | End-to-end demo | — |
 
@@ -101,7 +102,7 @@ min_edge on player props in the lineup-risk window (last 4h).
     player at **"the fair market price"** (per the market's secondary rules), not
     void like most sportsbooks. How is that price set in practice, and has it
     hurt you on quotes resting through the lineup window?
-16. Do you count filled inventory against the event budget immediately? We plan:
+16. Do you count filled inventory against the event budget immediately? We do:
     remaining budget = event budget − worst-case of what's already filled, and
     all markets on the same player in one bucket (like the corners ladder).
 
@@ -109,8 +110,8 @@ min_edge on player props in the lineup-risk window (last 4h).
 17. 1% of a $200k bankroll ($2,000) worst-case per game, up to 80 at once — sane or aggressive?
     (Pre-game-only means capital locks up from fill until settlement — did
     settlement lag ever constrain your deployable bankroll?)
-18. What's your kill-switch list? Ours: feed silence >60s, reconciliation
-    mismatch, error streak, 15% bankroll drawdown, and hard-pull at game start.
+18. What's your kill-switch list? Ours: any failed pass pulls every order; 3 in a row,
+    a 15% drawdown or a STOP file ends the run; orders expire at the kickoff pull.
 19. Outliers: we **refuse to quote when edge > 8¢ or the sharps disagree by > 4¢**,
     on the theory that a huge edge usually means our fair is wrong (stale book,
     bad mapping, unseen news), and because size = budget ÷ price, a cheap outlier

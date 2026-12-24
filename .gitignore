@@ -2,3 +2,5 @@ __pycache__/
 *.sqlite
 *.pem
 sgo_openapi.json
+*.key
+STOP

@@ -1,83 +1,151 @@
-"""Minimal Kalshi client: RSA-PSS signed requests, demo env by default, dry-run OMS.
+"""Kalshi order client. DEMO SITE ONLY: the host is a constant and no setting
+points it at real money. Demo and production credentials are separate, so a
+production key doesn't work here either.
 
-Live order placement requires:  pip install cryptography requests
-Dry-run mode needs nothing.
+Orders use Kalshi's V2 endpoints (/portfolio/events/orders; the old
+/portfolio/orders writes return 410 since 2026). V2 has one book per market in
+YES prices: buying NO at 24c is an `ask` at $0.76.
+
+Every order is post_only (Kalshi rejects it rather than let it fill at once),
+has an expiry (it disappears by itself if this program dies), and is cancelled
+if the exchange pauses.
+
+Needs `pip install cryptography` to sign requests. Key: create one at
+https://demo.kalshi.co (Account settings > API Keys) and set
+KALSHI_DEMO_KEY_ID and KALSHI_DEMO_KEY_PATH. Ed25519 and RSA keys both work.
 """
 from __future__ import annotations
 
 import base64
-import datetime as dt
 import json
 import time
-import uuid
+import urllib.error
+import urllib.parse
+import urllib.request
 
-DEMO_BASE = "https://demo-api.kalshi.co/trade-api/v2"
-PROD_BASE = "https://api.elections.kalshi.com/trade-api/v2"  # verify current prod host in docs
+DEMO_HOST = "https://demo-api.kalshi.co"
+ROOT = "/trade-api/v2"
+ORDERS = "/portfolio/events/orders"
 
 
-class KalshiClient:
-    def __init__(self, key_id: str = "", private_key_path: str = "",
-                 base_url: str = DEMO_BASE, dry_run: bool = True):
-        self.key_id, self.base_url, self.dry_run = key_id, base_url, dry_run
-        self._pk = None
-        if not dry_run:
-            from cryptography.hazmat.primitives import serialization
-            with open(private_key_path, "rb") as f:
-                self._pk = serialization.load_pem_private_key(f.read(), password=None)
+class ApiError(Exception):
+    """unknown=True: no clear answer (timeout, 5xx). The request may have worked."""
 
-    def _headers(self, method: str, path: str) -> dict:
-        from cryptography.hazmat.primitives import hashes
-        from cryptography.hazmat.primitives.asymmetric import padding
+    def __init__(self, status: int, code: str = "", details: str = "", unknown: bool = False):
+        super().__init__(f"{status} {code} {details}".strip())
+        self.status, self.code, self.details, self.unknown = status, code, details, unknown
+
+    @property
+    def crossed(self) -> bool:
+        return self.code == "invalid_order" and "post only cross" in self.details
+
+
+def order_body(ticker: str, side: str, price_cents: int, contracts: int,
+               client_order_id: str, expires_ts: float) -> dict:
+    """V2 request body for a resting buy of `side` at price_cents."""
+    if side not in ("yes", "no") or not 1 <= price_cents <= 99 or contracts < 1:
+        raise ValueError(f"bad order: {side} {price_cents}c x{contracts}")
+    yes_cents = price_cents if side == "yes" else 100 - price_cents
+    return {"ticker": ticker, "side": "bid" if side == "yes" else "ask",
+            "price": f"{yes_cents / 100:.4f}", "count": f"{int(contracts)}.00",
+            "client_order_id": client_order_id, "time_in_force": "good_till_canceled",
+            "expiration_time": int(expires_ts), "post_only": True,
+            "cancel_order_on_pause": True, "self_trade_prevention_type": "taker_at_cross"}
+
+
+def load_key(path: str):
+    from cryptography.hazmat.primitives import serialization
+    with open(path, "rb") as f:
+        return serialization.load_pem_private_key(f.read(), password=None)
+
+
+def sign(key, message: bytes) -> str:
+    from cryptography.hazmat.primitives import hashes
+    from cryptography.hazmat.primitives.asymmetric import ed25519, padding
+    if isinstance(key, ed25519.Ed25519PrivateKey):
+        sig = key.sign(message)
+    else:
+        sig = key.sign(message, padding.PSS(mgf=padding.MGF1(hashes.SHA256()),
+                                            salt_length=padding.PSS.DIGEST_LENGTH), hashes.SHA256())
+    return base64.b64encode(sig).decode()
+
+
+class DemoClient:
+    def __init__(self, key_id: str, key_path: str, transport=None, sleep=time.sleep):
+        self.key_id = key_id
+        self.key = None if transport else load_key(key_path)
+        self.transport = transport or self._http     # tests plug in a fake exchange
+        self.sleep = sleep
+
+    def _http(self, method: str, path: str, params: dict, body: dict | None):
         ts = str(int(time.time() * 1000))
-        msg = (ts + method + path).encode()
-        sig = self._pk.sign(
-            msg,
-            padding.PSS(mgf=padding.MGF1(hashes.SHA256()),
-                        salt_length=padding.PSS.DIGEST_LENGTH),
-            hashes.SHA256(),
-        )
-        return {
-            "KALSHI-ACCESS-KEY": self.key_id,
-            "KALSHI-ACCESS-SIGNATURE": base64.b64encode(sig).decode(),
-            "KALSHI-ACCESS-TIMESTAMP": ts,
-            "Content-Type": "application/json",
-        }
+        headers = {"KALSHI-ACCESS-KEY": self.key_id, "KALSHI-ACCESS-TIMESTAMP": ts,
+                   # signed over the path WITHOUT query parameters
+                   "KALSHI-ACCESS-SIGNATURE": sign(self.key, (ts + method + ROOT + path).encode()),
+                   "Content-Type": "application/json", "Accept": "application/json"}
+        url = DEMO_HOST + ROOT + path + ("?" + urllib.parse.urlencode(params) if params else "")
+        req = urllib.request.Request(url, method=method, headers=headers,
+                                     data=json.dumps(body).encode() if body is not None else None)
+        try:
+            with urllib.request.urlopen(req, timeout=10) as r:
+                return r.status, json.loads(r.read() or b"{}")
+        except urllib.error.HTTPError as e:
+            try:
+                return e.code, json.loads(e.read() or b"{}")
+            except ValueError:
+                return e.code, {}
+        except OSError:                              # timeout, dropped connection, DNS
+            return 0, {}
 
-    def _request(self, method: str, path: str, body: dict | None = None):
-        import requests
-        url = self.base_url + path
-        headers = self._headers(method, "/trade-api/v2" + path)
-        r = requests.request(method, url, headers=headers,
-                             json=body, timeout=10)
-        r.raise_for_status()
-        return r.json()
+    def call(self, method: str, path: str, params: dict | None = None, body: dict | None = None,
+             tries: int = 4) -> dict:
+        """Reads and cancels are safe to repeat. A create is repeated only after a
+        429, which means it was turned away; never when the outcome is unknown."""
+        for attempt in range(tries):
+            status, data = self.transport(method, path, params or {}, body)
+            if 200 <= status < 300:
+                return data
+            unknown = status in (0, 408) or status >= 500
+            if attempt < tries - 1 and (status == 429 or (unknown and method != "POST")):
+                self.sleep(0.5 * 2 ** attempt)
+                continue
+            err = data.get("error") if isinstance(data.get("error"), dict) else data
+            raise ApiError(status, err.get("code") or "", err.get("details") or err.get("message") or "",
+                           unknown)
+        raise AssertionError("unreachable")
 
-    # ---- public ----
-    def get_markets(self, series_ticker: str | None = None, status: str = "open"):
-        if self.dry_run:
-            return {"markets": [], "note": "dry-run: no live call made"}
-        q = f"?status={status}" + (f"&series_ticker={series_ticker}" if series_ticker else "")
-        return self._request("GET", f"/markets{q}")
+    def _pages(self, path: str, key: str, **params) -> list[dict]:
+        out, cursor = [], ""
+        while True:
+            data = self.call("GET", path, {**params, "limit": 200, **({"cursor": cursor} if cursor else {})})
+            out += data.get(key) or []
+            cursor = data.get("cursor") or ""
+            if not cursor:
+                return out
 
-    def place_limit_order(self, ticker: str, side: str, price_cents: int, count: int):
-        """side: 'yes' or 'no'; resting limit buy on that side."""
-        order = {
-            "ticker": ticker,
-            "client_order_id": str(uuid.uuid4()),
-            "action": "buy",
-            "side": side,
-            "type": "limit",
-            "count": count,
-            f"{side}_price": price_cents,
-        }
-        if self.dry_run:
-            stamp = dt.datetime.now().strftime("%H:%M:%S")
-            print(f"  [DRY-RUN {stamp}] POST /portfolio/orders  {json.dumps(order)}")
-            return {"order": order, "status": "dry_run"}
-        return self._request("POST", "/portfolio/orders", order)
+    def resting_orders(self) -> list[dict]:
+        return self._pages("/portfolio/orders", "orders", status="resting")
 
-    def cancel_order(self, order_id: str):
-        if self.dry_run:
-            print(f"  [DRY-RUN] DELETE /portfolio/orders/{order_id}")
-            return {"status": "dry_run"}
-        return self._request("DELETE", f"/portfolio/orders/{order_id}")
+    def orders_for(self, ticker: str, since_ts: float) -> list[dict]:
+        return self._pages("/portfolio/orders", "orders", ticker=ticker, min_ts=int(since_ts))
+
+    def order(self, order_id: str) -> dict:
+        return self.call("GET", f"/portfolio/orders/{order_id}")["order"]
+
+    def positions(self) -> list[dict]:
+        return self._pages("/portfolio/positions", "market_positions", count_filter="position")
+
+    def equity(self) -> float:
+        """Cash plus the value of open positions, in dollars."""
+        b = self.call("GET", "/portfolio/balance")
+        return float(b["balance_dollars"]) + float(b.get("portfolio_value_dollars") or 0)
+
+    def create(self, body: dict) -> dict:
+        return self.call("POST", ORDERS, body=body)
+
+    def cancel(self, order_id: str, ticker: str) -> dict:
+        return self.call("DELETE", f"{ORDERS}/{order_id}", {"market_ticker": ticker})
+
+    def decrease(self, order_id: str, ticker: str, to: int) -> dict:
+        return self.call("POST", f"{ORDERS}/{order_id}/decrease",
+                         body={"reduce_to": f"{int(to)}.00", "market_ticker": ticker})
