@@ -5,22 +5,27 @@
   python run_phase1.py --loop     a pass every config.LOOP_SECONDS (10s); --loop N overrides
   python run_phase1.py --report   print gate report from accumulated DB
 
+  python run_phase1.py --today    only games on today's US Eastern date (saves vendor quota)
+
 --live is the same as KALSHI_MARKETS=live and writes to phase1_audit_live.sqlite
-(add --live to --report/--loop too). The odds side stays on the mock vendor
-until you implement an adapter and set ODDS_VENDOR — this file doesn't change.
+(add --live to --report/--loop too). ODDS_VENDOR=sportsgameodds uses real odds;
+the default is the mock vendor. KALSHI_MARKET_SET=nfl scans first TD + anytime TD.
 """
 from __future__ import annotations
 
+import datetime as dt
 import os
 import sys
 import time
 
 if "--live" in sys.argv:          # must happen before config is imported
     os.environ["KALSHI_MARKETS"] = "live"
+if "--today" in sys.argv:
+    os.environ["TODAY_ONLY"] = "1"
 
 import config
 from audit import gate_report, open_db, run_audit_pass
-from mapping import match_markets, report
+from mapping import kalshi_game_date, match_markets, report
 from quoting import Config as StratConfig
 from vendor_adapter import MockKalshiMarkets, get_vendor_adapter
 
@@ -40,6 +45,9 @@ def kalshi_markets():
 
 def one_pass(con) -> None:
     kalshi, fees = kalshi_markets()
+    if config.TODAY_ONLY:
+        today = kalshi_game_date(dt.datetime.now(dt.timezone.utc))
+        kalshi = {t: k for t, k in kalshi.items() if k.game_date == today}
     vendor_markets, vendor_quotes = get_vendor_adapter(config.VENDOR).fetch()
     mappings = match_markets(kalshi, vendor_markets)
     print(report(mappings))

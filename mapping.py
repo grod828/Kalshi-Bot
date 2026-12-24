@@ -94,6 +94,14 @@ def _eastern_offset_h(utc: dt.datetime) -> int:
     return -4 if start <= utc.replace(tzinfo=None) < end else -5
 
 
+def eastern_day_end_utc(now: dt.datetime | None = None) -> dt.datetime:
+    """Next US Eastern midnight, in UTC."""
+    now = now or dt.datetime.now(dt.timezone.utc)
+    day = dt.date.fromisoformat(kalshi_game_date(now)) + dt.timedelta(days=1)
+    midnight = dt.datetime(day.year, day.month, day.day, tzinfo=dt.timezone.utc)
+    return midnight - dt.timedelta(hours=_eastern_offset_h(midnight + dt.timedelta(hours=4)))
+
+
 def kalshi_game_date(start: dt.datetime | str) -> str:
     """Game start (aware datetime or ISO string, e.g. a vendor's UTC kickoff)
     -> the date Kalshi files it under. Kalshi dates games in US Eastern time:

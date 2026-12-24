@@ -5,7 +5,7 @@ import sqlite3
 import unittest
 
 import audit
-from mapping import (MarketKey, _eastern_offset_h, kalshi_game_date, match_markets,
+from mapping import (MarketKey, _eastern_offset_h, eastern_day_end_utc, kalshi_game_date, match_markets,
                      norm_entity, norm_team, report)
 
 # Kalshi titles (Nov 2026) vs typical sportsbook spellings of the same game
@@ -58,6 +58,13 @@ class GameDateTests(unittest.TestCase):
 
     def test_afternoon_kickoff_unchanged(self):
         self.assertEqual(kalshi_game_date("2026-11-21T15:00:00Z"), "2026-11-21")
+
+    def test_eastern_day_end(self):
+        for now, end in (("2026-12-24T16:00", "2026-12-25T05:00"),   # EST
+                         ("2026-12-25T02:00", "2026-12-25T05:00"),   # still Dec 24 in New York
+                         ("2026-07-16T12:00", "2026-07-17T04:00")):  # EDT
+            got = eastern_day_end_utc(dt.datetime.fromisoformat(now + "+00:00"))
+            self.assertEqual(got.strftime("%Y-%m-%dT%H:%M"), end)
 
     def test_naive_time_rejected(self):
         with self.assertRaises(ValueError):

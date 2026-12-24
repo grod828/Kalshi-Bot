@@ -158,6 +158,76 @@ class HttpTests(unittest.TestCase):
         self.assertEqual(len(a._leagues()["NFL"]), 2)
 
 
+class PlanLimitTests(unittest.TestCase):
+    """Real 400 messages from the free plan, Dec 2026."""
+
+    def setUp(self):
+        p = mock.patch.dict(sgo_adapter._PLAN, {"books": set(), "leagues": set(), "games": 0})
+        p.start()
+        self.addCleanup(p.stop)
+        self.urls = []
+
+    def server(self, no_books=(), no_leagues=()):
+        def fake_get(url, headers=None, **_):
+            self.urls.append(url)
+            q = dict(kv.split("=") for kv in url.split("?")[1].split("&"))
+            bad = [("leagueID", q["leagueID"])] if q["leagueID"] in no_leagues else [
+                ("bookmakerID", b) for b in q["bookmakerID"].split("%2C") if b in no_books]
+            if bad:
+                body = ('{"success":false,"error":"The %s %s is unavailable at your current '
+                        'subscription tier. Upgrade to unlock"}' % bad[0]).encode()
+                raise urllib.error.HTTPError(url, 400, "Bad Request", {}, io.BytesIO(body))
+            return {"data": [nfl_event()]}
+        return mock.patch.object(sgo_adapter, "_get", fake_get)
+
+    def get(self, league="NFL"):
+        return SportsGameOddsAdapter(verbose=False).events(league, ["a-b-game-yn-yes"])
+
+    def test_books_outside_the_plan_are_dropped_and_remembered(self):
+        with self.server(no_books=("bookmakereu", "circa", "pinnacle")):
+            self.assertEqual(len(self.get()), 1)
+            self.assertIn("bookmakerID=draftkings%2Cfanduel&", self.urls[-1])
+            n = len(self.urls)
+            self.get()
+        self.assertEqual(len(self.urls), n + 1)         # no repeat of the failed tries
+
+    def test_league_outside_the_plan_is_skipped_and_remembered(self):
+        with self.server(no_leagues=("EPL",)):
+            self.assertEqual((self.get("EPL"), self.get("EPL")), ([], []))
+        self.assertEqual(len(self.urls), 1)
+
+    def test_no_usable_book_is_an_error(self):
+        with self.server(no_books=("bookmakereu", "circa", "pinnacle", "draftkings", "fanduel")):
+            with self.assertRaises(urllib.error.HTTPError):
+                self.get()
+
+    def test_other_400s_are_not_swallowed(self):
+        err = urllib.error.HTTPError("u", 400, "Bad", {}, io.BytesIO(b'{"error":"bad cursor"}'))
+        with mock.patch.object(sgo_adapter, "_get", side_effect=err):
+            with self.assertRaises(urllib.error.HTTPError):
+                self.get()
+
+    def test_stops_at_the_game_budget(self):
+        with self.server(), mock.patch.object(sgo_adapter.config, "SGO_MAX_GAMES", 2):
+            self.get()
+            self.get()
+            with self.assertRaisesRegex(RuntimeError, "SGO_MAX_GAMES"):
+                self.get()
+
+
+class FreshnessTests(unittest.TestCase):
+    def test_quote_time_is_the_older_confirmation_never_after_fetch(self):
+        ev = nfl_event()
+        for side, at in (("over", "2026-11-19T20:00:10.000Z"), ("under", "2026-11-19T20:00:00.000Z")):
+            ev["odds"][f"rushing_yards-{TAYLOR}-game-ou-{side}"]["byBookmaker"]["pinnacle"][
+                "lastUpdatedAt"] = at
+        base = 1795118400.0                             # 2026-11-19T20:00:00Z
+        for fetched, want in ((base + 60, base), (base - 5, base - 5)):
+            markets, quotes = parse_events([ev], fetched_at=fetched)
+            vid, = [v for v, m in markets.items() if m.market_type == "nfl_rush_yds" and m.line == 62.5]
+            self.assertEqual(quotes[vid]["pinnacle"].ts, want)
+
+
 class EndToEndTests(unittest.TestCase):
     def test_kalshi_rung_priced_from_sgo_ladder(self):
         markets, quotes = parse_events([nfl_event()])

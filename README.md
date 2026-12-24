@@ -50,9 +50,23 @@ python run_phase1.py --live
 | NFL first TD | Circa only | yes | yes, one sharp book (no D/ST or "no TD" outcomes) |
 | Soccer total corners | **none** | yes | **no**: needs another sharp source |
 
-- Quote timestamps are the fetch time. Whether SGO's `lastUpdatedAt` means "price
-  changed" or "price confirmed" still needs checking on live data before the 120s
-  staleness filter relies on it.
+- Quote timestamps are SGO's `lastUpdatedAt`, which means "last confirmed" (live check:
+  130 of 130 available FanDuel prices had the same 9-second age), so the 120s staleness
+  filter is real.
+- **Plan limits.** Books and leagues outside your plan are skipped automatically. The free
+  plan (Dec 2026) has FanDuel and DraftKings only (no Pinnacle, Circa or BookMaker), and
+  Champions League and MLS but **not** EPL, La Liga, Serie A, Bundesliga or Ligue 1. It
+  allows 10 requests a minute and 2,500 games a month, so don't use `--loop` on it. A run
+  stops after `SGO_MAX_GAMES` (500) games.
+- **One game cheaply:** `--today` asks only for games on today's Eastern date.
+
+```
+KALSHI_MARKET_SET=nfl ODDS_VENDOR=sportsgameodds python run_phase1.py --live --today
+```
+
+- **First live run** (Texans at Eagles, Dec 24 2026): all 43 player lines matched, 0 orders.
+  FanDuel's assumed 5% juice is at most 1.8¢ on anytime TD and 0.7¢ on first TD, under the
+  2¢ floor. Kalshi's best ask was already at or below FanDuel on 30 of the 43.
 
 
 **Testing against SportsGameOdds' own spec (no API key).** SGO's Python SDK
