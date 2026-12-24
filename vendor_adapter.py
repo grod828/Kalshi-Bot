@@ -14,7 +14,9 @@ with the same two methods. Nothing else in the codebase changes.
 """
 from __future__ import annotations
 
+import dataclasses
 import datetime as dt
+import time
 
 from mapping import MarketKey
 from pricing import BookQuote
@@ -111,7 +113,8 @@ class MockVendorAdapter:
             **{f"v-attd-{i}": {"fanduel": BookQuote("fanduel", fd, None)}
                for i, (_, fd) in enumerate(ATTD_FD)},
         }
-        return markets, quotes
+        kickoff = time.time() + 6 * 3600       # inside the quoting window
+        return {v: dataclasses.replace(m, start_ts=kickoff) for v, m in markets.items()}, quotes
 
 
 class MockKalshiMarkets:

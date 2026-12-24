@@ -13,7 +13,7 @@ DRY_RUN = True
 KEY_ID = ""            # your Kalshi API key id
 PRIVATE_KEY_PATH = ""  # path to RSA private key .pem
 
-cfg = Config(bankroll=50_000)
+cfg = Config()
 client = KalshiClient(KEY_ID, PRIVATE_KEY_PATH, dry_run=DRY_RUN)
 
 print(f"Bankroll ${cfg.bankroll:,.0f} | deployable ${cfg.deployable:,.0f} | "

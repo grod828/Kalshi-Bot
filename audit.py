@@ -21,7 +21,7 @@ from mapping import Mapping, MarketKey, ladder_group
 from pricing import BookQuote, american_to_prob, consensus_fair, field_consensus, sharp_spread
 import volatility
 from quoting import Config as StratConfig
-from quoting import compute_quote
+from quoting import cap_game_risk, compute_quote, quote_window
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS coverage (
@@ -177,6 +177,7 @@ def run_audit_pass(
     vendor_markets: dict | None = None,         # vendor_id -> MarketKey (ladders)
     ts: float | None = None,                    # pass time (tests replay history)
     books: dict | None = None,                  # ticker -> book.Book (live runs)
+    enforce_window: bool = True,                # False: research only, price any game
 ) -> dict:
     """fees_by_ticker: real Kalshi fee schedules (live runs). Tickers without
     one use strat.fees, the worst-case assumption.
@@ -193,6 +194,7 @@ def run_audit_pass(
     field_budget = strat.event_budget * config.FIELD_OUTCOME_BUDGET_FRAC
     ts = ts if ts is not None else time.time()
     by_type: dict[str, dict] = {}
+    priced: list[tuple] = []         # lines with a quote decision, sized per game below
     events: dict[str, dict] = {}     # game -> per-pass counts, for events/day
     line_budget = strat.event_budget / strat.lines_per_event_hr
 
@@ -253,12 +255,39 @@ def run_audit_pass(
                         (ts, m.kalshi_ticker, m.vendor_id, mtype, fair, 0, 0, 0, 0, 0,
                          f"NO QUOTE: Chaikin volatility +{vol.value:.0f}%: pulled"))
             continue
+        if enforce_window:
+            vmk = (vendor_markets or {}).get(m.vendor_id)
+            closed, lineup_extra = quote_window(vmk.start_ts if vmk else None, ts, mtype)
+            if closed:                       # history above still warms up volatility
+                st["skipped"][closed] = st["skipped"].get(closed, 0) + 1
+                continue
+            extra += lineup_extra
         extra += vol.extra_edge
         if extra:
             line_cfg = dataclasses.replace(line_cfg, min_edge=line_cfg.min_edge + extra)
         q = compute_quote(fair, retail, config.QUOTE_SIDE.get(mtype, side), budget, line_cfg,
                           sharp_spread=spread, fees=fees_by_ticker.get(m.kalshi_ticker))
-        quotable = int(q is not None and q.contracts > 0)
+        priced.append((m, mtype, kmk, ev, fair, q, line_cfg))
+
+    # Cap each GAME's worst case across all its lines and markets, then log.
+    by_game: dict[str, list[int]] = defaultdict(list)
+    for i, (_, mtype, kmk, _, _, q, _) in enumerate(priced):
+        if q is not None and q.contracts > 0:
+            by_game[game_id(config.SPORT_OF.get(mtype, mtype), kmk.event())].append(i)
+    contracts = [q.contracts if q else 0 for *_, q, _ in priced]
+    for idx in by_game.values():
+        orders = [(priced[i][5].contracts, priced[i][5].price_cents / 100 + priced[i][5].fee,
+                   priced[i][1] in config.FIELD_TYPES) for i in idx]
+        for i, n in zip(idx, cap_game_risk(orders, strat.event_budget)):
+            contracts[i] = n
+
+    for (m, mtype, kmk, ev, fair, q, line_cfg), n in zip(priced, contracts):
+        quotable = int(n > 0)
+        ev["quotable"] += quotable
+        reason = q.reason if q else "no retail/sharp data"
+        if q and n < q.contracts:
+            reason = (reason.replace(f"x{q.contracts} |", f"x{n} |") + " | cut by the per-game cap"
+                      if n else "NO QUOTE: per-game cap leaves no room")
         kbook = (books or {}).get(m.kalshi_ticker)
         if kbook:
             our_side = config.QUOTE_SIDE.get(mtype, side)
@@ -269,14 +298,11 @@ def run_audit_pass(
                         (ts, m.kalshi_ticker, mtype, our_side, q.price_cents if quotable else None,
                          cmp.bid, cmp.ask, cmp.position, cmp.edge_to_lead, line_cfg.min_edge,
                          kbook.volume))
-        ev["quotable"] += quotable
         con.execute(
             "INSERT INTO band_log VALUES (?,?,?,?,?,?,?,?,?,?,?)",
             (ts, m.kalshi_ticker, m.vendor_id, mtype, fair,
              q.price_cents if q else 0, 0, quotable,
-             q.price_cents if quotable else 0,
-             q.contracts if quotable else 0,
-             q.reason if q else "no retail/sharp data"))
+             q.price_cents if quotable else 0, n, reason))
 
     for eid, ev in events.items():
         con.execute("INSERT INTO event_log VALUES (?,?,?,?,?,?,?)",

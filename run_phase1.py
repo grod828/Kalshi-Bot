@@ -5,6 +5,7 @@
   python run_phase1.py --loop     a pass every config.LOOP_SECONDS (10s); --loop N overrides
   python run_phase1.py --report   print gate report from accumulated DB
 
+  python run_phase1.py --any-time price games outside the quoting window too (research)
   python run_phase1.py --today    only games on today's US Eastern date (saves vendor quota)
 
 --live is the same as KALSHI_MARKETS=live and writes to phase1_audit_live.sqlite
@@ -52,8 +53,9 @@ def one_pass(con) -> None:
     mappings = match_markets(kalshi, vendor_markets)
     print(report(mappings))
     stats = run_audit_pass(mappings, kalshi, vendor_quotes,
-                           StratConfig(bankroll=50_000), con, fees_by_ticker=fees,
-                           vendor_markets=vendor_markets, books=books)
+                           StratConfig(), con, fees_by_ticker=fees,
+                           vendor_markets=vendor_markets, books=books,
+                           enforce_window="--any-time" not in sys.argv)
     for mtype, st in stats.items():
         print(f"  {mtype}: {st['mapped']}/{st['kalshi_lines']} mapped, "
               f"{st['sharp']} with fair value"

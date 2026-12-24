@@ -213,6 +213,19 @@ every listed market resolves No.
 - **Fees:** this series **charges maker fees** (`quadratic_with_maker_fees`). At typical
   NO prices of 85–95¢ that's about 0.1–0.25¢ a contract, already netted out.
 
+### Limits: loss per game and quoting window
+
+- **$2,000 per game**, 1% of the $200k bankroll (`quoting.Config`). All our orders on a
+  game count together, across every line and market, because they can all lose at once.
+  In first TD scorer only one NO can lose, so only the largest counts. Over the cap,
+  every order shrinks by the same share. Why 1%: about a quarter-Kelly stake at a 2-4¢
+  edge, and about 5,000 contracts, already half of what a typical EPL game's corners
+  trade before kickoff. Fills aren't tracked yet, so the cap covers one pass's orders.
+- **Window:** quotes open 12 hours before kickoff and are pulled 2 minutes before it. The
+  kickoff time comes from the odds vendor; if it's missing, the line is never quoted.
+  Player props need +1¢ edge in the last 4 hours (lineup news); corners don't.
+- `--any-time` prices games outside the window too, for research only.
+
 ### Versus Kalshi's own book (`book.py`)
 
 Every live pass compares each priced line with Kalshi's best bid and ask (they arrive
@@ -249,7 +262,7 @@ in the last 6 hours.
 
 Reviewing this for someone? Start with `FRIEND-REVIEW.md`.
 
-What it does: devigs Pinnacle/Circa/BookMaker (mock feed), builds weighted consensus fair value, computes the one-way quote band (counterparty must beat DK/FD by ≥1¢ AND we keep ≥2¢ edge vs fair), sizes from the $50k bankroll ($1,000/event, corners ladder treated as one correlated bucket), and prints dry-run orders.
+What it does: devigs Pinnacle/Circa/BookMaker (mock feed), builds weighted consensus fair value, computes the one-way quote band (counterparty must beat DK/FD by ≥1¢ AND we keep ≥2¢ edge vs fair), sizes from the $200k bankroll ($2,000 worst case per game), and prints dry-run orders.
 
 ## Files
 

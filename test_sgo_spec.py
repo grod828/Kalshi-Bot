@@ -110,7 +110,7 @@ class SpecExampleEndToEndTests(unittest.TestCase):
         con = sqlite3.connect(":memory:")
         con.executescript(audit.SCHEMA)
         fees = {t: FeeSchedule("quadratic", 1.0, "series") for t in kalshi}
-        st = audit.run_audit_pass(maps, kalshi, quotes, StratConfig(), con, fees_by_ticker=fees,
+        st = audit.run_audit_pass(maps, kalshi, quotes, StratConfig(), con, enforce_window=False, fees_by_ticker=fees,
                                   vendor_markets=markets, ts=1_000.0)["corners"]
         self.assertEqual((st["sharp"], st["retail"]), (1, 1))
         fair, reason = con.execute("SELECT fair, reason FROM band_log").fetchone()

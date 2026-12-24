@@ -127,6 +127,7 @@ class MarketKey:
     line: float | None    # corners line (e.g. 9.5); None for HR yes/no
     game_date: str        # YYYY-MM-DD, US Eastern (see kalshi_game_date)
     event_id: str = field(default="", compare=False)  # game id; not part of key()
+    start_ts: float | None = field(default=None, compare=False)  # kickoff, epoch seconds
 
     def key(self) -> str:
         ln = f"|{self.line}" if self.line is not None else ""
