@@ -24,7 +24,7 @@ if "--today" in sys.argv:
     os.environ["TODAY_ONLY"] = "1"
 
 import config
-from audit import gate_report, open_db, run_audit_pass
+from audit import book_report, gate_report, open_db, run_audit_pass
 from mapping import kalshi_game_date, match_markets, report
 from quoting import Config as StratConfig
 from vendor_adapter import MockKalshiMarkets, get_vendor_adapter
@@ -32,19 +32,19 @@ from vendor_adapter import MockKalshiMarkets, get_vendor_adapter
 
 def kalshi_markets():
     """Kalshi side of the mapping: fixture, or live public market data.
-    Returns (markets, fees_by_ticker); mock markets get no fee info, so the
-    audit assumes worst-case fees for them."""
+    Returns (markets, fees_by_ticker, books); mock markets get no fee info, so
+    the audit assumes worst-case fees for them, and have no order book."""
     if config.KALSHI_MARKETS == "live":
         from kalshi_markets import LiveKalshiMarkets
         print(f"Kalshi markets: LIVE ({config.KALSHI_DATA_ENV}), "
               f"odds vendor: {config.VENDOR}  -> {config.AUDIT_DB}")
         live = LiveKalshiMarkets()
-        return live.fetch(), live.fees
-    return MockKalshiMarkets().fetch(), {}
+        return live.fetch(), live.fees, live.books
+    return MockKalshiMarkets().fetch(), {}, {}
 
 
 def one_pass(con) -> None:
-    kalshi, fees = kalshi_markets()
+    kalshi, fees, books = kalshi_markets()
     if config.TODAY_ONLY:
         today = kalshi_game_date(dt.datetime.now(dt.timezone.utc))
         kalshi = {t: k for t, k in kalshi.items() if k.game_date == today}
@@ -53,7 +53,7 @@ def one_pass(con) -> None:
     print(report(mappings))
     stats = run_audit_pass(mappings, kalshi, vendor_quotes,
                            StratConfig(bankroll=50_000), con, fees_by_ticker=fees,
-                           vendor_markets=vendor_markets)
+                           vendor_markets=vendor_markets, books=books)
     for mtype, st in stats.items():
         print(f"  {mtype}: {st['mapped']}/{st['kalshi_lines']} mapped, "
               f"{st['sharp']} with fair value"
@@ -63,6 +63,9 @@ def one_pass(con) -> None:
             print(f"    {n} not priced: {why}")
         if st["regimes"]:
             print("    volatility: " + ", ".join(f"{n} {r}" for r, n in st["regimes"].items()))
+    vs_book = book_report(con)
+    if vs_book:
+        print("\n" + vs_book)
 
 
 def run_loop(con, interval: float, passes: int | None = None,
