@@ -42,6 +42,7 @@ except ImportError:                                  # Windows has no fcntl
 import config
 import kalshi_client
 import paper
+import stream
 from audit import open_db, run_audit_pass
 from book import depth_from_api
 from guard import Guard, cap_account
@@ -143,9 +144,10 @@ def step(om: OrderManager, guard: Guard, base: list, filled_at_plan: dict,
 
 
 def trade(om: OrderManager, make_plan, passes: int | None, interval: float,
-          sleep=time.sleep, stop_file: str = "", max_contracts: int | None = None) -> str:
+          sleep=time.sleep, stop_file: str = "", max_contracts: int | None = None, live=None) -> str:
     """A pricing pass every `interval` seconds, and a quick check (step) every
-    config.BOOK_SECONDS in between. Always ends by cancelling our orders.
+    config.BOOK_SECONDS in between, or with live order books (a stream.BookStream) as soon
+    as something moves. Always ends by cancelling our orders.
     make_plan(snap) -> (orders, odds), see plan()."""
     stop_file = stop_file or config.STOP_FILE
     cfg = StratConfig()
@@ -179,7 +181,14 @@ def trade(om: OrderManager, make_plan, passes: int | None, interval: float,
                            f"${sum(snap.risk.values()):,.2f} in all (limit ${om.account_cap:,.2f})")
                 if passes is None or n < passes:
                     due = started + interval                     # slow checks don't delay fresh odds
-                    for second in range(1, max(1, int(interval)) + 1):
+                    checked = om.clock()
+                    while live and om.clock() < due and not os.path.exists(stop_file):
+                        moved = live.wait(min(1.0, max(0.0, due - om.clock())))
+                        if base and (moved or om.clock() - checked >= config.BOOK_SECONDS):
+                            step(om, guard, base, filled_at_plan, max_contracts)
+                            checked = om.clock()
+                            sleep(config.STREAM_GAP_S)
+                    for second in range(1, 0 if live else max(1, int(interval)) + 1):
                         if os.path.exists(stop_file) or om.clock() >= due:
                             break                                # notices STOP within a second
                         sleep(1)
@@ -241,8 +250,9 @@ def run_paper(vendor, con, a) -> None:
         return base, odds
     print(f"PAPER TRADING: real prices, a pretend ${cfg.bankroll:,.0f}. Nothing is sent to Kalshi. "
           f"Ctrl-C or a {config.STOP_FILE} file stops it.")
+    ex.stream = stream.connect("prod", config.KALSHI_READ_KEY_ID, config.KALSHI_READ_KEY_PATH)
     signal.signal(signal.SIGTERM, terminate)
-    trade(om, make_plan, a.passes, a.interval, max_contracts=a.max)
+    trade(om, make_plan, a.passes, a.interval, max_contracts=a.max, live=ex.stream)
     print("Reading the last real trades (up to a minute; Ctrl-C to skip)...")
     try:
         complete = ex.finish()
@@ -327,8 +337,10 @@ def main() -> None:
     om = OrderManager(client, budget=StratConfig().event_budget)
     print(f"DEMO site only: {kalshi_client.DEMO_HOST}. Ctrl-C or a {config.STOP_FILE} file stops it.")
 
+    client.stream = stream.connect("demo", config.KALSHI_DEMO_KEY_ID, config.KALSHI_DEMO_KEY_PATH)
     signal.signal(signal.SIGTERM, terminate)
-    trade(om, lambda snap: plan(vendor, snap, con), a.passes, a.interval, max_contracts=a.max)
+    trade(om, lambda snap: plan(vendor, snap, con), a.passes, a.interval, max_contracts=a.max,
+          live=client.stream)
 
 
 if __name__ == "__main__":

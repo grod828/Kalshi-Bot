@@ -38,7 +38,7 @@ python run_phase1.py --live
 - One `GET /v2/events` per league asks for every market we need at once. SGO bills
   **per event returned**, not per market or book, so bundling is free.
 - Odd IDs used: `batting_homeRuns-PLAYER_ID-game-yn`, `rushing_yards-` /
-  `receiving_yards-PLAYER_ID-game-ou` (with alternate lines),
+  `receiving_yards-` / `receiving_receptions-` / `touchdowns-PLAYER_ID-game-ou` (with alternate lines),
   `firstTouchdown-PLAYER_ID-game-yn`, and `cornerKicks-all-game-ou`.
 - SGO's `bookmakereu` is our `bookmaker`. Retail alternate lines with only an over
   price become yes-only milestones. Start times are converted to Kalshi's Eastern date.
@@ -113,6 +113,9 @@ Mock markets carry no fee data, so they assume the worst-case maker fee and quot
 corners rungs than live markets would.
 
 ### NFL yardage ladders (`ladders.py`)
+
+This is how the research tools price them. `run_demo.py` prices player ladders straight from
+FanDuel instead: see "NFL player markets" below.
 
 Kalshi lists about 10 rungs per player (`KXNFLRSHYDS`, `KXNFLRECYDS`: "Jonathan Taylor:
 40+ rushing yards", from 10+ to 80+). Sharp books usually quote one main O/U line.
@@ -278,6 +281,8 @@ What it does: devigs Pinnacle/Circa/BookMaker (mock feed), builds weighted conse
 - `pricing.py` — devig (multiplicative + power), consensus, isotonic ladder smoothing
 - `ladders.py` — NFL yardage ladders: lognormal fitted to the sharp lines prices every Kalshi rung
 - `pricing.py` also devigs one-sided multi-outcome fields (`devig_field`, `field_consensus`) for first TD scorer
+- `scout.py` — studies finished games: which Kalshi series pay whoever rests at the top
+- `stream.py` — live order books over Kalshi's WebSocket (optional; REST takes over when it's off)
 - `volatility.py` — per-market regime from recorded fair values: Chaikin spike → pull, ATR (trending) or Bollinger (ranging) → extra edge
 - `book.py` — our price vs Kalshi's best bid/ask: position in line, edge if first
 - `fees.py` — Kalshi fee math; edges and sizing are measured **after** fees (see below)
@@ -343,11 +348,34 @@ order code and say nothing about profit. With real odds, every pass bills the od
 and places what's missing. An order already at the right price is left alone, and a
 smaller size is a decrease, so it keeps its place in line.
 
+**NFL player markets** (`--nfl`): touchdowns 1+, 2+ and 3+, receptions, receiving yards and
+rushing yards, always selling the over (buying NO). First touchdown is read too, but never
+leaves enough edge to post.
+- FanDuel's price must be for exactly Kalshi's number: "4+ catches" is FanDuel's over 3.5.
+- If FanDuel has both sides, the vig comes off both. Most rungs are over-only, and FanDuel pads
+  longshots most: against Kalshi's middle, 1.07x on likely outcomes, 1.11x near 25%, 1.23x near
+  15%, 1.45x near 6% (191 lines, one game). We take off a little less (`FD_CURVE`), since
+  assuming too much padding makes us overpay. 1+ touchdowns keep their own measured 8%.
+- One game now has about 200 lines worth posting and $2,000 to cover them. The money goes where
+  each dollar should earn most: edge (half ours, half what that bet type really paid) times
+  likely fills (5% of what the line has traded). At most a quarter of it rides on one player,
+  whose lines win and lose together.
+
+**Holding more costs more.** Each contract held on a player (or a corners game) raises the edge
+we ask for on the rest by p × (1 − p) ÷ bankroll: Avellaneda-Stoikov's inventory shift, with the
+caution of someone growing a bankroll. At 5,000 contracts on a coin flip that's 0.6¢.
+
+**Live order books** (`stream.py`). With a key and `pip install websockets`, Kalshi pushes every
+book change and the bot reacts within about half a second instead of two. The demo site uses the
+demo key. `--paper` needs a key from kalshi.com: make it **read-only**, then set
+`KALSHI_READ_KEY_ID` and `KALSHI_READ_KEY_PATH`. It can only receive. If a message is missed or
+nothing is heard for 5 seconds, the bot goes back to asking every 2 seconds until it reconnects.
+
 **Staying first in line** (`top_of_book.py`): every 2 seconds between passes the bot
 re-reads the full order books and moves each order to 1¢ above the best competing bid.
 - **Every order is at the top or not there at all.** If being first would cost too much,
   the line is left out; nothing ever waits behind someone else.
-- **Anytime touchdowns: fair value is half Kalshi's middle price, half FanDuel's** (juice
+- **NFL player markets: fair value is half Kalshi's middle price, half FanDuel's** (juice
   removed), refreshed every 2 seconds, and it bids up to 0.25¢ under that after fees. No
   order if the two are more than 3¢ apart. If Kalshi has no clear middle, FanDuel alone
   with 1¢ of edge.
@@ -357,7 +385,7 @@ re-reads the full order books and moves each order to 1¢ above the best competi
 - It goes 1¢ ahead only if that still leaves the edge above; otherwise it ties for first.
 - Bids that add up to under 25 contracts, or a tenth of our order, don't count as
   competition. Before, a rival with one contract could walk us from 40¢ to 48¢.
-- **Stake follows edge** at the price it actually bids. Touchdowns: full size at 1¢, never
+- **Stake follows edge** at the price it actually bids. NFL: full size at 1¢, never
   under half. Other markets: full size at 3¢, a third at 1¢. The $2,000 a game is split only
   among the lines it posts.
 - **It keeps its place in line.** An order already at the top stays through a 0.25¢ dip in
@@ -372,12 +400,16 @@ re-reads the full order books and moves each order to 1¢ above the best competi
 
 **News protection** (`guard.py`), checked every 2 seconds. A game is pulled, all its orders
 in one request, when any of these happens:
-- Kalshi's price on one of our lines moves 3¢ within 5 minutes, or its real bids vanish.
+- Kalshi's price on one of our lines moves 6¢ within 5 minutes, or 3¢ on three different
+  players. A single 3¢ move, or real bids vanishing, stops only that player's lines (on corners,
+  the game). On Dec 28 one receiver set off all 19 of the 3¢ alarms in 284 lines; pausing the
+  whole game for him would have cost 23 of the last 58 minutes.
   Our own orders and bids under 20 contracts are ignored. Tested on the last 12 hours
   before kickoff for 84 busy touchdown lines (Dec 26–28): 3 alarms, all real moves, none on
   the other 81. One line ran from 36¢ to 59¢ about 80 minutes before kickoff.
-- The sportsbooks' fair price moves 3¢ between passes, or they take down half the game's lines.
-- 8 lines, or $500, fill in one game within 60 seconds.
+- The sportsbooks' fair price moves that much between passes, or they take down half the
+  game's lines.
+- 8 lines (or 40% of the lines we have up, if more), or $800, fill in one game within 60 seconds.
 - Kalshi's own fill limit trips (an *order group*: Kalshi cancels the rest by itself when
   too many contracts fill within 15 seconds; 3 on the demo site), or it pauses the market.
 
@@ -448,6 +480,26 @@ November and December.
 - It assumes we get 15% of the trades when tied, and it uses FanDuel's closing price, which we
   wouldn't quite have had.
 
+**Which bet types pay** (`python scout.py --report`, after `python scout.py KXNFLREC ...`): real
+trades in the last hour of the newest 32 games, against the last price before kickoff. "Sell
+over" is this bot's side.
+
+| Bet type | Sell over, a contract | Likely range | Verdict |
+|---|---|---|---|
+| Receptions | +0.66¢ | +0.40 to +1.04 | pays |
+| Rushing yards | +0.42¢ | -0.24 to +0.86 | unproven |
+| Receiving yards | +0.32¢ | -0.20 to +0.77 | unproven |
+| Touchdowns (1+, 2+, 3+) | 0.00¢ | -0.14 to +0.13 | unproven |
+
+This is everyone who sold the over, not just lines our prices would have picked. It is
+less kind to touchdowns than the 91-game study above (0.4¢), which kept only lines FanDuel also
+priced. We haven't tracked down the whole difference, so trust the lower number. Money goes
+first to the bet types that paid (`MEASURED_EDGE`).
+
+**It drops what doesn't work.** After 10 games, a bet type whose own paper fills can't beat
+Kalshi's last pre-game price by 0.2¢, even at the lucky end, stops trading
+(`QUIT_GAMES`, `QUIT_EDGE`). The report lists every bet type separately.
+
 **Reading the report:** the edge lines settle down long before the profit does. A positive
 edge that turns negative within minutes means people fill us just before the price moves.
 The report gives no verdict on profit until 30 games have settled.
@@ -457,6 +509,6 @@ about 10 seconds late. With `--practice` odds it says nothing about profit.
 
 ## Not built yet
 
-WebSocket feeds (order books and fills are polled every 2 seconds), quoting both sides,
-in-play quoting, selling a position back, a
+Quoting both sides (tested: about $5 a game more, no smaller swings), several price levels per
+line (nothing may wait behind the top), in-play quoting (the odds feed is 30 to 90 seconds old), selling a position back, a
 faster loop than the odds plan allows, and any real-money trading.

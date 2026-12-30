@@ -24,7 +24,7 @@ import math
 import config
 from book import Depth
 from guard import player_of
-from quoting import Desired
+from quoting import Config, Desired
 
 
 def _most(d: Desired, edge: float) -> int:
@@ -35,16 +35,35 @@ def _most(d: Desired, edge: float) -> int:
     return max(c, 0)
 
 
-def reprice(d: Desired, depth: Depth, mine: dict[int, float]) -> Desired | None:
+def same_outcome(ticker: str) -> str:
+    """What decides this line: one player's game, else the whole game (corners)."""
+    return "-".join([ticker.split("-")[1], player_of(ticker) or ""])
+
+
+def inventory_edge(d: Desired, held: float) -> float:
+    """Extra edge to ask for when `held` contracts already ride on the same outcome. Under
+    a tenth of a cent it's not worth losing our place in line over."""
+    if d.fair is None:
+        return 0.0
+    extra = config.INVENTORY_AVERSION * held * d.fair * (1 - d.fair) / Config().bankroll
+    return extra if extra >= .001 else 0.0
+
+
+def reprice(d: Desired, depth: Depth, mine: dict[int, float], held: float = 0.0) -> Desired | None:
     """Mix Kalshi's middle price (without our own orders) into fair value and work out how
     high we may bid. None: too far from FanDuel to trust. No clear middle: FanDuel alone,
-    with the usual minimum edge."""
+    with the usual minimum edge. held: contracts we have on the same outcome."""
+    extra = inventory_edge(d, held)
+    if d.fair is not None and extra and not d.weight and d.max_price_cents:
+        d = dataclasses.replace(d, max_price_cents=min(
+            d.max_price_cents, _most(d, max(d.min_edge, config.TOP_MIN_EDGE) + extra)))
     if not d.weight or d.fair is None:
         return d
+    d = dataclasses.replace(d, min_edge=d.min_edge + extra)
     mid = depth.mid(d.side, mine, config.NEWS_MIN_DEPTH, config.NEWS_MAX_GAP_CENTS)
     if mid is None:
         d = dataclasses.replace(d, weight=0.0)
-        edge = max(d.min_edge, config.TOP_MIN_EDGE)
+        edge = max(d.min_edge, config.TOP_MIN_EDGE + extra)
         return dataclasses.replace(d, max_price_cents=_most(d, edge))
     if abs(mid / 100 - d.fair) > config.BLEND_MAX_GAP + 1e-9:
         return None
@@ -96,13 +115,16 @@ def stake(d: Desired, loss: float) -> float:
 def share_out(orders: list[Desired], room: float, budget: float, snap) -> list[tuple[int, int]]:
     """Too many good lines for one game's money: (index, contracts) for each, best first.
     Lines already resting go first, so a small change in the ranking doesn't cost us our
-    place in line. Then by expected profit per dollar tied up: edge times likely fills."""
+    place in line. Then by expected profit per dollar tied up: edge times likely fills,
+    where the edge is half ours and half what that bet type has really paid."""
     def likely(d: Desired) -> float:                 # contracts we can hope to have filled
         return min(d.contracts, max(config.MIN_LINE_RISK / d.loss, config.FILL_SHARE * d.volume))
 
     def worth(d: Desired) -> float:
         n = likely(d)
-        return ((d.fair or 0) - d.loss) * min(n, config.FILL_SHARE * d.volume) / (n * d.loss)
+        edge = (d.fair or 0) - d.loss
+        edge = (edge + config.MEASURED_EDGE.get(d.ticker.split("-")[0], edge)) / 2
+        return edge * min(n, config.FILL_SHARE * d.volume) / (n * d.loss)
 
     spent: dict = {}
     for t, dollars in snap.cost.items():
@@ -135,9 +157,12 @@ def target(base: list[Desired], filled_at_plan: dict, snap, depths: dict[str, De
     filled since. budget: worst case per game, shared among the lines we do post, so ones
     left out don't tie any of it up. Returns (orders, how many are first / tied / out)."""
     out, places = [], {"first": 0, "tied": 0, "out": 0}
+    riding: dict[str, float] = {}                    # outcome -> contracts we hold on it
+    for t, n in snap.filled.items():
+        riding[same_outcome(t)] = riding.get(same_outcome(t), 0) + n
     for plan in base:
         depth, mine = depths.get(plan.ticker) or Depth(), snap.own_size(plan.ticker, plan.side)
-        d = reprice(plan, depth, mine)
+        d = reprice(plan, depth, mine, riding.get(same_outcome(plan.ticker), 0))
         price, where = best_price(d, depth, mine) if d else (0, "out")
         if where == "out":
             places["out"] += 1

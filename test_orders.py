@@ -657,6 +657,12 @@ class PlayerMarkets(unittest.TestCase):
         self.assertLessEqual(got[1] * .59, 500)                  # one player's limit...
         self.assertGreaterEqual(got[0] * .59, 39)                # ...leaves money for the quiet one
 
+    def test_bet_types_that_really_paid_get_the_money_first(self):
+        catches = self.line(volume=100_000)
+        scores = self.line("CINBROWN30", volume=100_000, fair=.601, series="KXNFLTD", num=1)
+        got = dict(top_of_book.share_out([scores, catches], 400, 2_000, Snapshot()))
+        self.assertEqual(got[0], 0)                              # a bit more edge on paper, none in practice
+
     def test_one_player_cannot_take_the_whole_game(self):
         lines = [self.line(num=k, volume=1e6) for k in (4, 5, 6)]
         got = dict(top_of_book.share_out(lines, 2_000, 2_000, Snapshot()))
@@ -704,6 +710,42 @@ class PlayerMarkets(unittest.TestCase):
         self.assertEqual(g.allowed([a])[0], [])                  # odds are from before the jump
         ok, back = g.allowed([dataclasses.replace(a, odds_ts=self.now)])
         self.assertEqual((len(ok), back), (1, []))               # no game-wide reset needed
+
+    def test_the_more_we_hold_on_a_player_the_more_edge_we_want(self):
+        d = self.line(fair=.60, loss=.59, weight=.5, min_edge=.0025)
+        book = self.at(60)                                       # middle 60c, so fair stays 60c
+        top = lambda held: top_of_book.reprice(d, book, {}, held).max_price_cents
+        self.assertEqual((top(0), top(5_000), top(20_000)), (59, 59, 57))
+        self.assertAlmostEqual(top_of_book.inventory_edge(d, 5_000), .006)
+        with mock.patch.object(config, "INVENTORY_AVERSION", 0):
+            self.assertEqual(top(20_000), 59)
+
+    def test_only_the_same_player_counts_as_inventory(self):
+        same = top_of_book.same_outcome
+        self.assertEqual(same("KXNFLREC-26DEC31BALCIN-CINCHASE1-4"), same("KXNFLTD-26DEC31BALCIN-CINCHASE1-1"))
+        self.assertNotEqual(same("KXNFLREC-26DEC31BALCIN-CINCHASE1-4"), same("KXNFLREC-26DEC31BALCIN-CINBROWN30-4"))
+        self.assertEqual(same("KXEPLCORNERS-26DEC26AVLLEE-8"), same("KXEPLCORNERS-26DEC26AVLLEE-9"))
+
+    def test_live_books_make_the_loop_check_at_once(self):
+        class Live:
+            waits = 0
+
+            def wait(me, seconds):
+                me.waits += 1
+                self.now += .1
+                return me.waits % 2 == 1
+        self.now, steps, live = NOW, [], Live()
+        om = mock.Mock(clock=lambda: self.now, budget=2_000)
+        om.client.equity.return_value = om.day_start.return_value = 200_000
+        om.sync.return_value = Snapshot()
+        nap = lambda s: setattr(self, "now", self.now + s)
+        with mock.patch.object(run_demo, "step", lambda *a: steps.append(self.now) or (Snapshot(), {}, {
+                "first": 1, "tied": 0, "out": 0})):
+            run_demo.trade(om, lambda snap: ([self.line()], {}), 2, 5, sleep=nap, stop_file="/nope", live=live)
+        gaps = [b - a for a, b in zip(steps, steps[1:])]
+        self.assertGreater(len(steps), 6)                        # polling would manage 2 or 3
+        fast = [g for g in gaps if g < config.STREAM_GAP_S - 1e-6]
+        self.assertLessEqual(len(fast), 1)                       # only where the next pass begins
 
     def test_the_fill_alarm_grows_with_the_lines_we_have_up(self):
         g = self.guard()

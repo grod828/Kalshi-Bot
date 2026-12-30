@@ -95,6 +95,7 @@ class PaperExchange:
     def __init__(self, ledger: Ledger, bankroll: float, odds: str = "", clock=time.time, get=_get):
         self.ledger, self.bankroll, self.odds_name = ledger, bankroll, odds
         self.clock, self.get = clock, get
+        self.stream = None                           # stream.BookStream, if there is one
         self.orders: dict[str, dict] = {}
         self.groups: dict[str, dict] = {}
         self.depths: dict[str, Depth] = {}           # the real books, without us
@@ -128,7 +129,10 @@ class PaperExchange:
     def refresh(self, tickers: list[str]) -> None:
         open_fills = self.ledger.rows(f"payout IS NULL AND pull_ts >= {self.clock()}")
         watch = sorted(set(tickers) | {r["ticker"] for r in open_fills})
-        for i in range(0, len(watch), 100):
+        live = self.stream.books(watch) if self.stream and watch else None
+        for t, b in (live or {}).items():
+            self.depths[t] = depth_from_api(b)
+        for i in range(0, 0 if live else len(watch), 100):
             for b in self._public("/markets/orderbooks", tickers=watch[i:i + 100])["orderbooks"]:
                 self.depths[b["ticker"]] = depth_from_api(b["orderbook_fp"])
         now = self.clock()

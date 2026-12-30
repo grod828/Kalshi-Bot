@@ -158,6 +158,9 @@ ORDER_TTL_S = 600                # every order expires by itself after this, or 
                                  # kickoff pull if sooner: covers a crash or lost connection
 ORDER_RENEW_S = 120              # replace an order this close to its own expiry
 DEMO_LOOP_SECONDS = 60           # full pricing pass; the free odds plan can't take a 10s loop
+STREAM_GAP_S = 0.5               # with live order books: check as soon as one moves, this far apart
+KALSHI_READ_KEY_ID = os.getenv("KALSHI_READ_KEY_ID", "")         # read-only key from kalshi.com, only for
+KALSHI_READ_KEY_PATH = os.getenv("KALSHI_READ_KEY_PATH", "kalshi_read.key")     # live books in --paper
 BOOK_SECONDS = 2                 # between passes: re-read Kalshi's books, stay first in line
 # Every order is at the top of Kalshi's book or not there at all (top_of_book.py). To be
 # first, run_demo.py bids down to this edge after fees, less than quoting.Config.min_edge's
@@ -187,6 +190,14 @@ FULL_SIZE_EDGE = 0.03
 # most: edge times the contracts likely to fill, guessed as this share of what the line traded.
 # Edge alone would pick quiet lines that never fill.
 FILL_SHARE = 0.05
+# Each contract we already hold on the same outcome makes the next one worth less to us: by
+# p x (1 - p) / bankroll dollars. That is Avellaneda-Stoikov's inventory shift with the
+# caution of someone maximizing long-run growth. 1 = that amount, 0 = off.
+INVENTORY_AVERSION = 1.0
+# What resting sellers of the over really kept, dollars a contract after fees, against the last
+# pre-game price: scout.py, 32 games each to Dec 28, 2026. Averaged with our own edge to decide
+# which lines get the money first; it never changes a price. Unlisted: our own edge alone.
+MEASURED_EDGE = {"KXNFLREC": 0.0066, "KXNFLRSHYDS": 0.0042, "KXNFLRECYDS": 0.0032, "KXNFLTD": 0.0}
 MIN_LINE_RISK = 40               # dollars: least put on a line we fund
 MAX_PLAYER_SHARE = 0.25          # most of a game's cap resting or held on one player
 LEAD_SLACK_CENTS = 1             # leading by this much more than needed isn't worth a reprice
