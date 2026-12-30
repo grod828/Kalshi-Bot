@@ -27,6 +27,9 @@ class Config:
     # Outlier guards: a huge apparent edge is more often OUR error (stale feed,
     # bad mapping, news we haven't seen) than free money — and since size is
     # budget / price, a cheap outlier would otherwise get MORE contracts.
+    # Trading only: mix Kalshi's middle price into fair value (config.KALSHI_WEIGHT).
+    # Research tools leave it off; they compare FanDuel with Kalshi.
+    blend: bool = False
     max_edge: float = 0.08            # refuse to quote above 8c edge vs fair
     max_sharp_spread: float = 0.04    # refuse if books disagree by > 4c
     # Fees: min_edge is enforced NET of Kalshi's fee. Resting quotes are maker
@@ -165,6 +168,10 @@ class Desired:
     note: str = ""       # why this price, for the log
     until: float = 0.0   # must be gone by this earlier time too (0: only pull_ts)
     fair: float | None = None   # what one contract is worth to us, in dollars; sizes the order
+    size: int = 0        # contracts at full stake, before the per-game cap (0: `contracts`)
+    weight: float = 0.0  # Kalshi's share of fair value, see config.KALSHI_WEIGHT
+    min_edge: float = 0.0       # least edge after fees; only read when weight > 0
+    hold_price_cents: int = 0   # an order already in line may stay up to here
     odds_ts: float = 0.0 # when the odds behind it were last confirmed; 0: unknown, too old
 
     def loss_at(self, cents: int) -> float:

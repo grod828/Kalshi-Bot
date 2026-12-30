@@ -570,6 +570,76 @@ class TopOfBook(Base):
         self.assertEqual(self.ex.live(), [])
 
 
+class Blend(Base):
+    """Fair value: half Kalshi's middle, half FanDuel's 56c. We need 0.25c of edge."""
+
+    def setUp(self):
+        super().setUp()
+        self.guard = Guard(2_000, lambda: self.now)
+
+    def d(self, fair=.56, lo=50, **kw):
+        return dataclasses.replace(want(price=lo, n=100), fair=fair, weight=.5, min_edge=.0025, size=800, **kw)
+
+    def at(self, bid, ask, mine=None, d=None, size=500.0):
+        """NO bid and ask in cents -> (price or None, place)."""
+        no = {bid: size}
+        for c, n in (mine or {}).items():
+            no[c] = no.get(c, 0) + n
+        depth = Depth(no=tuple(sorted(no.items())), yes=((100 - ask, 500.0),))
+        snap = Snapshot(resting={T1: [{"ticker": T1, "side": "no", "price": c, "remaining": n, "status": "resting"} for c, n in (mine or {}).items()]})
+        out, places = top_of_book.target([d or self.d()], {}, snap, {T1: depth})
+        return (out[0].price_cents if out else None), next(k for k, v in places.items() if v)
+
+    def test_joins_the_best_price_when_the_gap_is_one_or_two_cents(self):
+        self.assertEqual(self.at(55, 56), (55, "tied"))             # fair 55.75
+        self.assertEqual(self.at(55, 57), (55, "tied"))             # 56 would be worth nothing
+        self.assertEqual(self.at(54, 58), (55, "first"))            # room to go ahead
+
+    def test_out_when_the_price_is_past_fair_or_the_two_disagree(self):
+        self.assertEqual(self.at(57, 58), (None, "out"))            # fair 56.75
+        self.assertEqual(self.at(59, 60), (None, "out"))            # 3.5c from FanDuel
+        self.assertEqual(self.at(52, 53), (None, "out"))            # and the other way: news?
+
+    def test_without_a_clear_middle_fanduel_alone_with_the_usual_edge(self):
+        self.assertEqual(self.at(54, 70), (55, "first"))            # exactly 1c of edge
+        self.assertEqual(self.at(55, 70), (55, "tied"))
+        self.assertEqual(self.at(56, 70), (None, "out"))
+
+    def test_keeps_its_place_through_small_moves(self):
+        self.assertEqual(self.at(55, 56, d=self.d(fair=.5475)), (None, "out"))              # 0.12c of edge
+        self.assertEqual(self.at(55, 56, mine={55: 100}, d=self.d(fair=.5475)), (55, "tied"))
+        self.assertEqual(self.at(55, 56, mine={55: 100}, d=self.d(fair=.5440)), (None, "out"))
+        self.assertEqual(self.at(54, 58, mine={56: 100})[0], 56)    # 1c too far ahead isn't worth a new place
+        self.assertEqual(self.at(56, 57, mine={55: 100}), (56, "tied"))                     # behind: move up
+
+    def test_our_own_order_does_not_move_our_idea_of_fair(self):
+        self.assertEqual(self.at(54, 58), (55, "first"))
+        for _ in range(3):
+            self.assertEqual(self.at(54, 58, mine={55: 5000}), (55, "first"))
+
+    def test_big_rival_cannot_drag_us_past_fanduel(self):
+        prices = [self.at(b, b + 1)[0] for b in range(53, 64)]
+        self.assertEqual([p for p in prices if p and p > 56], [])
+        self.assertEqual(prices[-4:], [None] * 4)
+
+    def test_budget_goes_only_to_lines_we_post(self):
+        near, far = self.d(), dataclasses.replace(self.d(fair=.80), ticker=T2)
+        depth = Depth(no=((55, 500.0),), yes=((44, 500.0),))
+        go = lambda *ds, held=0: top_of_book.target(list(ds), {}, Snapshot(risk={near.game: held}),
+                                                    {T1: depth, T2: depth}, None, 200)[0]
+        (a,) = go(near, far)
+        self.assertAlmostEqual(a.risk, 200, delta=1)                # T2 is out: T1 gets it all
+        both = go(near, dataclasses.replace(near, ticker=T2))
+        self.assertEqual([round(d.risk, -1) for d in both], [100, 100])
+        self.assertLessEqual(sum(d.risk for d in go(near, held=150)), 50)
+        self.assertEqual(go(near, held=200), [])
+
+    def test_stake_is_half_to_full(self):
+        d = self.d()
+        self.assertEqual([round(top_of_book.stake(d, .56 - e), 6) for e in (.001, .005, .02)], [.5, .5, 1.0])
+        self.assertAlmostEqual(top_of_book.stake(d, .552), .8)
+
+
 class News(Base):
     """What pauses a game, and what brings it back. Resting: 40c x100 on two lines."""
 
@@ -673,7 +743,8 @@ class News(Base):
         g.watch_odds({}, [])                                        # not quoting it: no alarm
         self.assertFalse(g.paused)
 
-    def test_fills_on_three_lines_pause_the_game(self):
+    @mock.patch.object(config, "FILL_LINES", 3)
+    def test_fills_on_enough_lines_pause_the_game(self):
         t3 = T1[:-1] + "11"
         self.base = [want(t, n=100) for t in (T1, T2, t3)]
         self.tick()
@@ -825,6 +896,26 @@ class PricingPass(unittest.TestCase):
         self.assertGreaterEqual(fair_no - out[0].loss_at(out[0].max_price_cents), .01)
         self.assertLess(fair_no - out[0].loss_at(out[0].max_price_cents + 1), .01)
         self.assertAlmostEqual(out[0].fair, fair_no)
+
+    def test_anytime_touchdowns_are_handed_over_for_the_blend(self):
+        t, out = "KXNFLTD-26DEC31BALCIN-CINJCHASE1-1", []
+        con = open_db(":memory:")
+        self.addCleanup(con.close)
+        key = MarketKey("nfl_attd", "26DEC31BALCIN", "Ja'Marr Chase", None, start_ts=time.time() + 1800)
+        quotes = {"v": {"fanduel": BookQuote("fanduel", -120, None, ts=time.time())}}
+        run_audit_pass(match_markets({t: key}, {"v": key}), {t: key}, quotes, run_demo.strategy(), con,
+                       vendor_markets={"v": key}, desired=out)
+        (d,) = out
+        fair_no = 1 - (120 / 220) / 1.08
+        self.assertAlmostEqual(d.fair, fair_no)
+        self.assertEqual((d.weight, d.min_edge), (.5, .0025))
+        self.assertLessEqual(d.price_cents, d.max_price_cents)
+        self.assertGreater(d.size, 0)
+        out.clear()                                                 # before the inactives list: 1c more
+        early = dataclasses.replace(key, start_ts=time.time() + 5 * 3600)
+        run_audit_pass(match_markets({t: early}, {"v": early}), {t: early}, quotes, run_demo.strategy(), con,
+                       vendor_markets={"v": early}, desired=out)
+        self.assertAlmostEqual(out[0].min_edge, .0125)
 
     def test_held_contracts_shrink_the_order(self):
         _, (full,) = self.run_pass()
