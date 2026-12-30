@@ -33,6 +33,7 @@ from kalshi_markets import BASES, _get
 
 HORIZONS = (("m1", 60, 60), ("m5", 300, 60), ("m30", 1800, 300))     # column, age, latest to record
 TRADES_EVERY_S = 5
+TRADE_READS = 8                  # lines read per round, longest-waiting first: Kalshi refuses bursts
 TRADE_LAG_S = 2                  # leave the last seconds for next time: they may not be published yet
 SETTLE_AFTER_S = 2 * 3600        # don't ask for a result sooner than this after kickoff
 SETTLE_EVERY_S = 600
@@ -100,7 +101,7 @@ class PaperExchange:
         self.orders: dict[str, dict] = {}
         self.groups: dict[str, dict] = {}
         self.depths: dict[str, Depth] = {}           # the real books, without us
-        self.volume: dict[str, str] = {}             # ticker -> traded so far, to spot new trades
+        self.volume: dict[str, float] = {}             # ticker -> traded so far, to spot new trades
         self.again: set[str] = set()                 # look at these once more next time
         self.through: dict[str, float] = {}          # ticker -> all trades up to here are in
         self.read_at = 0.0
@@ -152,20 +153,27 @@ class PaperExchange:
         """Catch up on real trades. If Kalshi turns a request away we don't wait: the trades
         keep, and orders are remembered until the trades from their time have been read."""
         self.read_at = now = self.clock()
-        due = sorted({o["ticker"] for o in self.orders.values() if self._unread(o)})
+        due = sorted({o["ticker"] for o in self.orders.values() if self._unread(o)},
+                     key=lambda t: (self.through.get(t, 0), t))
+        reads = 0
         for i in range(0, len(due), 100):
             try:
                 found = self._public("/markets", retries=0, tickers=",".join(due[i:i + 100]), limit=100)
             except urllib.error.URLError:            # HTTPError (429) included
                 continue
-            for m in found["markets"]:
-                t, moved = m["ticker"], self.volume.get(m["ticker"]) != m["volume_fp"]
+            for m in sorted(found["markets"], key=lambda m: due.index(m["ticker"])):
+                t, moved = m["ticker"], self.volume.get(m["ticker"]) != float(m["volume_fp"])
+                look = moved or t in self.again
+                if look and reads >= TRADE_READS:
+                    continue
+                reads += look
                 try:
-                    trades = self._trades(t) if moved or t in self.again else []
+                    trades = self._trades(t) if look else []
                 except urllib.error.URLError:
+                    reads = TRADE_READS              # asking too fast: leave the rest for later
                     continue
                 self._replay(t, trades, now - TRADE_LAG_S)
-                self.volume[t] = m["volume_fp"]
+                self.volume[t] = float(m["volume_fp"])
                 (self.again.add if moved else self.again.discard)(t)         # its trade list can lag
 
     def _unread(self, o: dict) -> bool:
@@ -357,6 +365,8 @@ class PaperExchange:
              "expires": float(body["expiration_time"]), "order_group_id": group, "line": []}
         o["ahead"] = self._level(o)
         self.orders[o["id"]] = o
+        if body["ticker"] in self.info:              # nothing traded since pricing: nothing to read
+            self.volume.setdefault(body["ticker"], self.info[body["ticker"]].volume)
         return 201, {"order_id": o["id"], "fill_count": "0.00", "remaining_count": body["count"]}
 
     def _group(self, method: str, path: str, body: dict | None, missing):

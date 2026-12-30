@@ -510,7 +510,8 @@ that matters (`POLICY_SETTINGS`), so old and new rules never blend. Cancels take
 to land, and trades in that time still fill us.
 
 **Limits:** it can't know how others would react to our orders, and it learns of a fill up to
-about 10 seconds late. With `--practice` odds it says nothing about profit.
+about 10 seconds late (20 when many lines trade at once). With `--practice` odds it says nothing
+about profit.
 
 ## Not built yet
 

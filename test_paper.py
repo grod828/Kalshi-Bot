@@ -181,6 +181,46 @@ class Fills(Base):
         self.assertEqual([o for o in self.ex.orders.values() if o["status"] == "resting"], [])
 
 
+class ManyLines(Base):
+    def test_trades_are_read_a_few_lines_at_a_time(self):
+        asked, refuse = [], [False]
+
+        def kalshi(url, retries=0):
+            if "/markets/trades" in url:
+                asked.append(url.split("ticker=")[1].split("&")[0])
+                if refuse[0]:
+                    raise urllib.error.HTTPError(url, 429, "busy", {}, None)
+                return {"trades": [], "cursor": ""}
+            return {"markets": [{"ticker": f"L{i:02d}", "volume_fp": "5"} for i in range(20)]}
+        self.ex.get = kalshi
+        for i in range(20):
+            self.ex.orders[i] = {"ticker": f"L{i:02d}", "end": 0.0, "created": NOW, "line": []}
+        refuse[0] = True
+        self.ex.read_trades()
+        self.assertEqual(len(asked), 1)                      # refused once: stop asking
+        refuse[0] = False
+        asked.clear()
+        for _ in range(3):
+            self.now += 5
+            self.ex.read_trades()
+            self.assertLessEqual(len(asked), 3 * paper.TRADE_READS)
+        self.assertEqual(set(asked), {f"L{i:02d}" for i in range(20)})       # nobody is starved
+
+    def test_no_trades_since_pricing_means_nothing_to_read(self):
+        base = Desired(T, "no", 40, 100, .40, GAME, KICK)
+        for known, reads in ((3.0, 0), (2.0, 1)):
+            self.ex, asked = self.exchange(), []
+            self.k.trades = []
+            for _ in range(3):
+                self.k.trade(NOW - 100, 39, 1)
+            self.ex.get = lambda url, retries=0: asked.append(url) or self.k(url)
+            self.ex.note([dataclasses.replace(base, volume=known)], {})
+            self.manager().reconcile([base], self.om.sync())
+            self.now += 10
+            self.ex.read_trades()
+            self.assertEqual(sum("/markets/trades" in u for u in asked), reads)
+
+
 class SlowCancels(Base):
     CANCEL = .5
 
