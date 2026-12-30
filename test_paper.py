@@ -303,6 +303,28 @@ class Money(Base):
         self.ex.note([], {T: (GAME, .57, self.now)})                # e.g. waiting for inactives
         self.assertAlmostEqual(self.ledger.rows()[0]["m1"], .36)
 
+    def log_fill(self, series, game, edge, odds="sgo"):
+        self.ledger.add(ts=NOW, ticker=f"{series}-G{game}-X", game=f"nfl|G{game}", side="no", price=.50, n=100,
+                        fee=0, odds=odds, pull_ts=KICK, close_mid=.50 + edge)
+
+    def test_a_bet_type_that_keeps_losing_is_dropped(self):
+        for g in range(config.QUIT_GAMES):
+            self.log_fill("KXNFLREC", g, .01 + g % 2 / 1000)
+            self.log_fill("KXNFLTD", g, -.01 + g % 2 / 1000)
+            self.log_fill("KXNFLRSHYDS", g, -.001 + (-1) ** g * .05)         # loses, but it could be luck
+        self.assertEqual(set(paper.given_up(self.ledger, "sgo")), {"KXNFLTD"})
+        self.assertEqual(paper.given_up(self.ledger, "other rules"), {})
+        text = paper.report(self.ledger)
+        self.assertIn("by bet type", text)
+        self.assertIn("STOPPED TRADING KXNFLTD", text)
+        with mock.patch.object(config, "QUIT_GAMES", 0):
+            self.assertEqual(paper.given_up(self.ledger, "sgo"), {})
+
+    def test_a_bet_type_gets_enough_games_first(self):
+        for g in range(config.QUIT_GAMES - 1):
+            self.log_fill("KXNFLTD", g, -.01)
+        self.assertEqual(paper.given_up(self.ledger, "sgo"), {})
+
     def test_verdict_needs_enough_games_and_more_than_luck(self):
         def say(edges):
             rows = [{"game": f"G{i}", "n": 100, "e": e} for i, e in enumerate(edges)]

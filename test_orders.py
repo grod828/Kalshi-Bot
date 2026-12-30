@@ -16,7 +16,7 @@ import top_of_book
 from audit import game_id, open_db, run_audit_pass
 from book import Depth, from_market
 from guard import Guard, cap_account, fill_limit
-from kalshi_client import ApiError, DemoClient, order_body, sign
+from kalshi_client import ApiError, DemoClient, depth_from_api, order_body, sign
 from mapping import MarketKey, match_markets
 from order_manager import OrderManager, Snapshot, ticker_game
 from pricing import BookQuote
@@ -640,6 +640,83 @@ class Blend(Base):
         self.assertAlmostEqual(top_of_book.stake(d, .552), .8)
 
 
+class PlayerMarkets(unittest.TestCase):
+    """Catches, yards and 2+ touchdowns: many lines per game, several per player."""
+    G = "nfl|26DEC31BALCIN"
+
+    def line(self, player="CINCHASE1", n=1000, fair=.60, loss=.59, volume=0, series="KXNFLREC", num=4, **kw):
+        return Desired(f"{series}-26DEC31BALCIN-{player}-{num}", "no", 59, n, loss, self.G, NOW + 9000,
+                       fair=fair, volume=volume, odds_ts=NOW, **kw)
+
+    def test_money_goes_where_fills_are_likely(self):
+        busy, quiet = self.line(volume=100_000), self.line("CINBROWN30", volume=100, fair=.62)
+        got = dict(top_of_book.share_out([quiet, busy], 400, 2_000, Snapshot()))
+        self.assertEqual(got[0], 0)                              # more edge, but nobody trades it
+        self.assertGreater(got[1] * .59, 399)
+        got = dict(top_of_book.share_out([quiet, busy], 600, 2_000, Snapshot()))
+        self.assertLessEqual(got[1] * .59, 500)                  # one player's limit...
+        self.assertGreaterEqual(got[0] * .59, 39)                # ...leaves money for the quiet one
+
+    def test_one_player_cannot_take_the_whole_game(self):
+        lines = [self.line(num=k, volume=1e6) for k in (4, 5, 6)]
+        got = dict(top_of_book.share_out(lines, 2_000, 2_000, Snapshot()))
+        self.assertLessEqual(sum(got.values()) * .59, 500)
+        held = Snapshot(cost={"KXNFLTD-26DEC31BALCIN-CINCHASE1-1": 450.0})      # his touchdowns count
+        got = dict(top_of_book.share_out(lines, 2_000, 2_000, held))
+        self.assertLessEqual(sum(got.values()) * .59, 50)
+
+    def test_lines_already_resting_keep_their_money(self):
+        a, b = self.line(volume=1000), self.line("CINBROWN30", volume=1e6)
+        snap = Snapshot(resting={a.ticker: [{"ticker": a.ticker, "side": "no", "price": 59, "remaining": 60}]})
+        self.assertEqual(top_of_book.share_out([a, b], 45, 2_000, snap)[0][0], 0)
+
+    def guard(self):
+        self.now, self.said = NOW, []
+        return Guard(2_000, lambda: self.now, lambda *a: self.said.append(a))
+
+    @staticmethod
+    def at(no_cents):
+        return depth_from_api({"yes_dollars": [[f"{(99 - no_cents) / 100:.4f}", "500"]],
+                               "no_dollars": [[f"{(no_cents - 1) / 100:.4f}", "500"]]})
+
+    def test_a_small_jump_stops_one_player_and_a_big_one_the_game(self):
+        a, b = self.line(), self.line("CINBROWN30")
+        for by, left in ((3, [b]), (6, [])):
+            g = self.guard()
+            g.watch_books([a, b], {a.ticker: self.at(60), b.ticker: self.at(60)}, Snapshot())
+            self.now += 10
+            g.watch_books([a, b], {a.ticker: self.at(60 + by), b.ticker: self.at(60)}, Snapshot())
+            self.now += 1
+            fresh = [dataclasses.replace(d, odds_ts=NOW) for d in (a, b)]
+            self.assertEqual([d.ticker for d in g.allowed(fresh)[0]], [d.ticker for d in left])
+
+    def test_jumps_on_three_players_stop_the_game(self):
+        g = self.guard()
+        for who in ("CINCHASE1", "CINBROWN30", "BALHENRY22"):
+            self.assertEqual(g.games(), set())
+            g.jump(self.G, f"KXNFLREC-26DEC31BALCIN-{who}-4", 3, "moved")
+        self.assertEqual(g.games(), {self.G})
+
+    def test_a_paused_player_comes_back_on_fresh_odds(self):
+        g, a = self.guard(), self.line()
+        g.jump(self.G, a.ticker, 3, "moved")
+        self.now += config.NEWS_PAUSE_S + 1
+        self.assertEqual(g.allowed([a])[0], [])                  # odds are from before the jump
+        ok, back = g.allowed([dataclasses.replace(a, odds_ts=self.now)])
+        self.assertEqual((len(ok), back), (1, []))               # no game-wide reset needed
+
+    def test_the_fill_alarm_grows_with_the_lines_we_have_up(self):
+        g = self.guard()
+        g.posted[self.G] = 50
+        g.held = {}
+        fills = lambda n: Snapshot(filled={f"KXNFLREC-26DEC31BALCIN-P{i}-4": 1 for i in range(n)},
+                                   cost={f"KXNFLREC-26DEC31BALCIN-P{i}-4": .5 for i in range(n)})
+        g.watch_fills(fills(19), lambda t: self.G)
+        self.assertFalse(g.paused)
+        g.watch_fills(fills(20), lambda t: self.G)
+        self.assertTrue(g.paused)
+
+
 class News(Base):
     """What pauses a game, and what brings it back. Resting: 40c x100 on two lines."""
 
@@ -840,7 +917,7 @@ class AccountLimits(Base):
     def test_fill_limit_never_below_one_order(self):
         self.assertEqual(fill_limit([want(n=100)], 2_000), 100)
         self.assertEqual(fill_limit([want(n=400)] * 4, 2_000), 800)
-        self.assertEqual(fill_limit([want(n=1000)] * 4, 2_000), 1250)     # $500 at 40c
+        self.assertEqual(fill_limit([want(n=1000)] * 4, 2_000), 2000)     # $800 at 40c
 
     def test_groups_are_removed_at_the_end(self):
         run_demo.trade(self.om, lambda s: ([want()], {}), 1, 1, sleep=lambda s: None, stop_file="/nonexistent/STOP")

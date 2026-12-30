@@ -63,7 +63,8 @@ def strategy() -> StratConfig:
 
 def in_line(places: dict) -> str:
     return (f"{places['first']} first in line, {places['tied']} tied for first"
-            + (f", {places['out']} left out (no room to be first within our limits)" if places["out"] else ""))
+            + (f", {places['out']} left out (no room to be first within our limits)" if places["out"] else "")
+            + (f", {places['unfunded']} more good lines the game's limit can't cover" if places.get("unfunded") else ""))
 
 
 def why_nothing(by_type: dict) -> str:
@@ -130,7 +131,7 @@ def step(om: OrderManager, guard: Guard, base: list, filled_at_plan: dict,
     om.pulled_by_kalshi.clear()
     guard.watch_fills(snap, ticker_game)
     guard.watch_books(base, depths, snap)
-    if om.pull(set(guard.paused), snap):
+    if om.pull(guard.games(), snap):
         snap = om.sync()                             # it may have filled on the way out
         guard.watch_fills(snap, ticker_game)
     ok, back = guard.allowed(base)
@@ -171,7 +172,7 @@ def trade(om: OrderManager, make_plan, passes: int | None, interval: float,
                 om.log(f"pass {n}: equity ${equity:,.2f}, " + ", ".join(f"{v} {k}" for k, v in did.items()))
                 if base:
                     om.log("        " + in_line(places)
-                           + (f"; {len(guard.paused)} games paused" if guard.paused else ""))
+                           + (f"; paused: {guard.summary()}" if guard.paused else ""))
                 if snap.filled:
                     om.log(f"        holding {sum(snap.filled.values()):g} contracts on {len(snap.filled)} "
                            f"lines; most at risk in one game ${max(snap.risk.values(), default=0):,.2f}, "
@@ -217,7 +218,7 @@ def rules(a) -> str:
     if a.practice:
         return "practice"
     if a.nfl:
-        return f"{config.VENDOR}, NFL, half Kalshi half FanDuel, {config.BLEND_MIN_EDGE * 100:g}c floor"
+        return f"{config.VENDOR}, NFL player markets, half Kalshi half FanDuel, {config.BLEND_MIN_EDGE * 100:g}c floor"
     return f"{config.VENDOR}, corners, {config.TOP_MIN_EDGE * 100:g}c floor, sized by edge"
 
 
@@ -229,8 +230,13 @@ def run_paper(vendor, con, a) -> None:
     om = OrderManager(kalshi_client.DemoClient("paper", "", transport=ex), "paper_orders.sqlite",
                       budget=cfg.event_budget)
 
+    quit_on = paper.given_up(ledger, rules(a))
+    for s, why in quit_on.items():
+        print(f"Not trading {s} any more: {why} (config.QUIT_GAMES)")
+
     def make_plan(snap):
         base, odds = plan(vendor, snap, con, env="prod")
+        base = [d for d in base if d.ticker.split("-")[0] not in quit_on]
         ex.note(base, odds)
         return base, odds
     print(f"PAPER TRADING: real prices, a pretend ${cfg.bankroll:,.0f}. Nothing is sent to Kalshi. "
@@ -254,7 +260,7 @@ def main() -> None:
     ap.add_argument("--practice", action="store_true", help="made-up FanDuel odds")
     ap.add_argument("--paper", action="store_true", help="real market data, simulated fills")
     ap.add_argument("--report", action="store_true", help="show paper trading results")
-    ap.add_argument("--nfl", action="store_true", help="NFL touchdowns instead of soccer corners")
+    ap.add_argument("--nfl", action="store_true", help="NFL player markets (touchdowns, catches, yards) instead of soccer corners")
     ap.add_argument("--passes", type=int)
     ap.add_argument("--interval", type=float, default=config.DEMO_LOOP_SECONDS)
     ap.add_argument("--open-hours", type=float)

@@ -23,6 +23,7 @@ import math
 
 import config
 from book import Depth
+from guard import player_of
 from quoting import Desired
 
 
@@ -92,6 +93,42 @@ def stake(d: Desired, loss: float) -> float:
     return max(0.0, min(1.0, (d.fair - loss) / config.FULL_SIZE_EDGE))
 
 
+def share_out(orders: list[Desired], room: float, budget: float, snap) -> list[tuple[int, int]]:
+    """Too many good lines for one game's money: (index, contracts) for each, best first.
+    Lines already resting go first, so a small change in the ranking doesn't cost us our
+    place in line. Then by expected profit per dollar tied up: edge times likely fills."""
+    def likely(d: Desired) -> float:                 # contracts we can hope to have filled
+        return min(d.contracts, max(config.MIN_LINE_RISK / d.loss, config.FILL_SHARE * d.volume))
+
+    def worth(d: Desired) -> float:
+        n = likely(d)
+        return ((d.fair or 0) - d.loss) * min(n, config.FILL_SHARE * d.volume) / (n * d.loss)
+
+    spent: dict = {}
+    for t, dollars in snap.cost.items():
+        if player_of(t):
+            key = t.split("-")[1], player_of(t)
+            spent[key] = spent.get(key, 0) + dollars
+    ranked = sorted(range(len(orders)), key=lambda i: (
+        not snap.own_size(orders[i].ticker, orders[i].side), -worth(orders[i]), orders[i].ticker))
+    got = dict.fromkeys(ranked, 0)
+    for spare in (False, True):                      # likely fills first; then what's left, evenly
+        unmet = sum((orders[i].contracts - got[i]) * orders[i].loss for i in ranked)
+        part = min(1.0, room / unmet) if unmet > 0 else 0.0
+        for i in ranked:
+            d, who, limit = orders[i], player_of(orders[i].ticker), room
+            if who:
+                who = d.ticker.split("-")[1], who
+                limit = min(room, config.MAX_PLAYER_SHARE * budget - spent.get(who, 0))
+            ask = part * (d.contracts - got[i]) if spare else likely(d)
+            n = max(0, math.floor(min(ask, limit / d.loss) + 1e-9))
+            got[i] += n
+            room -= n * d.loss
+            if who:
+                spent[who] = spent.get(who, 0) + n * d.loss
+    return [(i, got[i]) for i in ranked]
+
+
 def target(base: list[Desired], filled_at_plan: dict, snap, depths: dict[str, Depth],
            max_contracts: int | None = None, budget: float = math.inf) -> tuple[list[Desired], dict[str, int]]:
     """The pricing pass's orders, moved to the front of the line and shrunk by anything
@@ -122,6 +159,9 @@ def target(base: list[Desired], filled_at_plan: dict, snap, depths: dict[str, De
         lines = [i for i, d in enumerate(out) if d.game == game]
         room, total = max(0.0, budget - snap.risk.get(game, 0)), sum(out[i].risk for i in lines)
         if total > room:
-            for i in lines:
-                out[i] = dataclasses.replace(out[i], contracts=int(out[i].contracts * room / total))
+            for i, n in share_out([out[i] for i in lines], room, budget, snap):
+                if n < 1:
+                    places["first" if out[lines[i]].note == "first in line" else "tied"] -= 1
+                    places["unfunded"] = places.get("unfunded", 0) + 1
+                out[lines[i]] = dataclasses.replace(out[lines[i]], contracts=n)
     return [d for d in out if d.contracts > 0], places

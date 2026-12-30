@@ -170,6 +170,7 @@ class Desired:
     fair: float | None = None   # what one contract is worth to us, in dollars; sizes the order
     size: int = 0        # contracts at full stake, before the per-game cap (0: `contracts`)
     weight: float = 0.0  # Kalshi's share of fair value, see config.KALSHI_WEIGHT
+    volume: float = 0.0  # contracts this market has traded so far
     min_edge: float = 0.0       # least edge after fees; only read when weight > 0
     hold_price_cents: int = 0   # an order already in line may stay up to here
     odds_ts: float = 0.0 # when the odds behind it were last confirmed; 0: unknown, too old

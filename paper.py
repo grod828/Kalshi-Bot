@@ -25,6 +25,7 @@ import urllib.error
 import urllib.parse
 from collections import defaultdict, deque
 
+import config
 import kalshi_client
 from book import Depth, depth_from_api
 from fees import WORST_CASE
@@ -425,6 +426,38 @@ def verdict(rows: list, edge) -> str:
     return f"NO: {mean:+.2f}c a contract per game is not better than luck (about {luck:.2f}c)."
 
 
+def series_of(row) -> str:
+    return row["ticker"].split("-")[0]
+
+
+def by_series(rows: list) -> dict[str, tuple]:
+    """Bet type -> (games, average edge over Kalshi's last pre-game price, luck, contracts),
+    in dollars a contract after fees. Each game counts once."""
+    games: dict[str, dict] = defaultdict(lambda: defaultdict(lambda: [0.0, 0.0]))
+    for r in rows:
+        if r["close_mid"] is not None:
+            g = games[series_of(r)][r["game"]]
+            g[0] += r["n"] * (r["close_mid"] - r["price"]) - r["fee"]
+            g[1] += r["n"]
+    out = {}
+    for s, g in sorted(games.items()):
+        per = [won / n for won, n in g.values()]
+        mean = sum(per) / len(per)
+        luck = (2 * math.sqrt(sum((x - mean) ** 2 for x in per) / (len(per) - 1) / len(per))
+                if len(per) > 1 else math.inf)
+        out[s] = len(per), mean, luck, sum(n for _, n in g.values())
+    return out
+
+
+def given_up(ledger: Ledger, odds: str) -> dict[str, str]:
+    """Bet types our own fills say to stop trading -> why. See config.QUIT_GAMES."""
+    if not config.QUIT_GAMES:
+        return {}
+    return {s: f"{100 * mean:+.2f}c a contract over {n} games, at best {100 * (mean + luck):+.2f}c"
+            for s, (n, mean, luck, _) in by_series([r for r in ledger.rows() if r["odds"] == odds]).items()
+            if n >= config.QUIT_GAMES and mean + luck < config.QUIT_EDGE}
+
+
 def report(ledger: Ledger) -> str:
     out = []
     for odds in sorted({r["odds"] for r in ledger.rows()}):
@@ -451,6 +484,14 @@ def report(ledger: Ledger) -> str:
             part = [r for r in rows if lo <= r["pull_ts"] - r["ts"] < hi]
             if part:
                 out.append(f"  {label:36s}  {_average(part, less('close_mid'))}")
+        kinds = by_series(rows)
+        if len(kinds) > 1:
+            out.append("The same, last before pull, by bet type (each game counts once):")
+            for s, (n, mean, luck, size) in kinds.items():
+                out.append(f"  {s:36s}  {100 * mean:+.2f}c a contract, {size:,.0f} contracts, {n} game{'s' * (n != 1)}"
+                           + (f", give or take {100 * luck:.2f}c" if n > 1 else ""))
+        for s, why in given_up(ledger, odds).items():
+            out.append(f"  STOPPED TRADING {s}: {why}")
         out.append("Ready for real money? " + verdict(rows, less("close_mid")))
         profit: dict[str, float] = defaultdict(float)
         for r in done:

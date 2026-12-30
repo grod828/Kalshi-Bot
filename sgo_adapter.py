@@ -59,6 +59,8 @@ MARKETS = {
     "nfl_rec_yds": (["NFL"], ["receiving_yards-PLAYER_ID-game-ou-over"]),
     "nfl_first_td": (["NFL"], ["firstTouchdown-PLAYER_ID-game-yn-yes"]),
     "nfl_attd": (["NFL"], ["touchdowns-PLAYER_ID-game-yn-yes"]),
+    "nfl_multi_td": (["NFL"], ["touchdowns-PLAYER_ID-game-ou-over"]),
+    "nfl_rec": (["NFL"], ["receiving_receptions-PLAYER_ID-game-ou-over"]),
     "corners": (["EPL", "LA_LIGA", "IT_SERIE_A", "BUNDESLIGA", "FR_LIGUE_1",
                  "UEFA_CHAMPIONS_LEAGUE"], ["cornerKicks-all-game-ou-over"]),
 }
@@ -69,6 +71,8 @@ STAT_TYPE = {
     ("receiving_yards", "ou"): "nfl_rec_yds",
     ("firstTouchdown", "yn"): "nfl_first_td",
     ("touchdowns", "yn"): "nfl_attd",
+    ("touchdowns", "ou"): "nfl_multi_td",
+    ("receiving_receptions", "ou"): "nfl_rec",
     ("cornerKicks", "ou"): "corners",
 }
 YES_SIDES, NO_SIDES = {"yes", "over"}, {"no", "under"}
@@ -170,6 +174,8 @@ def parse_events(events: list[dict], fetched_at: float | None = None,
                     line = _line(e) if ladder else None
                     if odds is None or (ladder and line is None):
                         continue
+                    if mtype == "nfl_multi_td" and line < 1:
+                        continue                        # the same bet as anytime TD
                     vid = f"sgo:{eid}:{mtype}:{ent}:{line}"
                     markets.setdefault(vid, MarketKey(mtype, entity, line, date, event_id=eid,
                                                        start_ts=start))
