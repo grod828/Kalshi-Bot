@@ -133,7 +133,7 @@ class World:
             r = self._read()
             if r is None or r["k"] == "about" and self.state:
                 return
-            if r["k"] in ("trades", "result", "full", "about"):
+            if r["k"] in (*tape.AFTER, "about"):
                 continue
             if r["t"] <= when and not self.ahead:
                 self._apply(r)
@@ -150,7 +150,7 @@ class World:
             r = self._read()
             if r is None:
                 return None
-            if r["k"] in ("trades", "result", "full", "about"):
+            if r["k"] in (*tape.AFTER, "about"):
                 continue
             self.ahead.append(r)
             if wanted(r):
@@ -294,7 +294,7 @@ def about(path: str) -> tuple[dict, float, float]:
     first, last = None, 0.0
     for r in tape.rows(path):
         first = first or r
-        if r["k"] not in ("trades", "result", "full"):
+        if r["k"] not in tape.AFTER:
             last = r["t"]
     if first is None or first["k"] != "about":
         raise SystemExit(f"{path} is not a recording")
@@ -389,7 +389,7 @@ def complete(path: str, say=print) -> None:
     first: dict[str, float] = {}
     last: dict[str, float] = {}
     items: dict = {}
-    want, full, settled = set(), set(), set()
+    want, full, settled, ended = set(), set(), set(), {}
     for r in tape.rows(path):
         if r["k"] == "list":
             for i, note in r["p"].items():
@@ -401,16 +401,22 @@ def complete(path: str, say=print) -> None:
             want.update(r["v"])
         elif r["k"] == "full":
             full.update(r["v"])
+        elif r["k"] == "volumes":
+            ended.update(r["v"])
         elif r["k"] == "result":
             settled.add(r["id"])
     want |= {t for t in last if last[t] > first[t]}
     todo = sorted(want - full)
+    if todo and not ended:                           # stopped before it could save them: today's will do
+        ended = tape.volumes(todo, _get, BASES["prod"])
+        tape.add(path, [{"t": end, "k": "volumes", "v": ended}])
+    todo = [t for t in todo if t not in ended or ended[t] != first.get(t)]        # the rest never traded
     if todo:
         say(f"First replay of {os.path.basename(path)}: reading Kalshi's trades on {len(todo)} lines "
             f"(about {len(todo) * .2 / 60:.0f} min)...")
-    for i in range(0, len(todo), 50):
+    for i in range(0, len(todo), 20):
         new = []
-        for t in todo[i:i + 50]:
+        for t in todo[i:i + 20]:
             cursor = ""
             while True:
                 page = _get(f"{BASES['prod']}/markets/trades?" + urllib.parse.urlencode(
@@ -422,7 +428,7 @@ def complete(path: str, say=print) -> None:
                 REAL_SLEEP(.1)
                 if not cursor:
                     break
-        tape.add(path, new + [{"t": end, "k": "full", "v": todo[i:i + 50]}])       # a stop keeps what we have
+        tape.add(path, new + [{"t": end, "k": "full", "v": todo[i:i + 20]}])       # a stop keeps what we have
     left, new = sorted(want - settled), []
     for i in range(0, len(left), 100):
         for m in _get(f"{BASES['prod']}/markets?tickers={','.join(left[i:i + 100])}&limit=100")["markets"]:
@@ -519,8 +525,12 @@ def main() -> None:
             json.dump(run(a.tapes[0], tries[0] if tries else {}), f)
         return
     if not a.offline:
-        for p in a.tapes:
-            complete(p)
+        try:
+            for p in a.tapes:
+                complete(p)
+        except OSError as e:
+            raise SystemExit(f"Kalshi isn't answering right now ({e}). What was read so far is saved: run this again "
+                             "in a few minutes, or add --offline to go ahead without the rest.") from None
     names = ["as recorded"] + [", ".join(f"{k.split('.')[-1]}={v}" for k, v in t.items()) for t in tries]
     jobs = [(name, p, t) for name, t in zip(names, [{}] + tries) for p in a.tapes]
     with ThreadPoolExecutor(max(1, (os.cpu_count() or 2) - 1)) as pool:

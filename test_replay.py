@@ -88,6 +88,37 @@ class Session(unittest.TestCase):
         ours = world.get(f"{KALSHI}/markets/orderbooks?tickers={LINE}")["orderbooks"][0]["orderbook_fp"]
         self.assertEqual((ours["no_dollars"], world.guessed), ([("0.4400", "300")], set()))
 
+    def test_a_first_replay_only_asks_about_lines_that_traded(self):
+        for saved in (True, False):                              # by the run itself, or asked for now
+            with self.subTest(saved=saved):
+                self.path = os.path.join(self.dir.name, f"{saved}.jsonl.gz")
+                self.record()
+                asked = []
+
+                def get(url, *a, **k):
+                    kind, name, q = tape.source(url)
+                    asked.append((kind, name))
+                    if kind == "trades":
+                        return {"trades": [{"trade_id": "x", "created_time": tu.iso(START + 50), "count_fp": "5"}]}
+                    return {"markets": [{"ticker": t, "status": "active", "volume_fp": "105" if t == LINE else "100"}
+                                        for t in q["tickers"].split(",")]}
+                if saved:
+                    v = tape.volumes({m["ticker"] for ev in tu.LISTINGS.values() for m in ev["markets"]}, get, KALSHI)
+                    tape.add(self.path, [{"t": self.end, "k": "volumes", "v": v}])
+                with mock.patch.object(kalshi_markets, "_get", get), mock.patch.object(replay, "REAL_SLEEP", lambda s: None), \
+                        mock.patch.object(replay, "REAL_TIME", lambda: self.end + 100):
+                    replay.complete(self.path, say=lambda *a: None)
+                    self.assertEqual([n for k, n in asked if k == "trades"], [LINE])
+                    replay.complete(self.path, say=lambda *a: None)      # nothing left to ask
+                    self.assertEqual([n for k, n in asked if k == "trades"], [LINE])
+
+    def test_kalshi_not_answering_is_said_plainly(self):
+        self.record()
+        busy = urllib.error.HTTPError("", 429, "Too Many Requests", {}, None)
+        with mock.patch.object(replay, "complete", side_effect=busy), mock.patch.object(sys, "argv", ["replay.py", self.path]):
+            with self.assertRaisesRegex(SystemExit, "run this again"):
+                replay.main()
+
     def test_from_the_command_line_it_is_the_same(self):
         self.record(trades=[(100, .40, 40)], results=[(LINE, 0.0)])
         out = os.path.join(self.dir.name, "one.json")

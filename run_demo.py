@@ -382,8 +382,12 @@ def run_paper(vendor, con, a) -> None:
     print("Reading the last real trades (up to a minute; Ctrl-C to skip)...")
     try:
         complete = ex.finish()
+        if tape.CURRENT:
+            tape.CURRENT.last_volumes(_get, BASES["prod"])
     except KeyboardInterrupt:
         complete = False
+    except OSError:                                  # only the volumes can raise it: a first replay asks again
+        pass
     tape.stop()
     if not complete:
         print("Couldn't read the last few trades, so a fill or two may be missing.")

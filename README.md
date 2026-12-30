@@ -612,7 +612,9 @@ for more edge and by the per-game limit.
 | rose by more, or someone outbid us | moves to 1¢ above the best rival if there's room |
 
 An order that still earns its full edge after a fall isn't cancelled: placing it again at the same
-price would only lose its place. No order ever rests with under 0.25¢ after fees, and every order is
+price would only lose its place. An order isn't replaced by a bigger one either, unless it's too small
+for the fills we can hope for. That, and a fix for lines being cancelled and placed again after a pause,
+took the same 14 minutes of NBA and NHL from 1,754 orders to 1,119 in replay, with the same 2 fills. No order ever rests with under 0.25¢ after fees, and every order is
 sent post-only, so it can't fill at once as a taker.
 
 ### Where the money goes (`capital:`, `capital.py`)
@@ -635,12 +637,17 @@ python replay.py tapes/FILE --set pricing.target_edge_cents=0.25 --set safety.cu
 The first lists what's recorded. The second runs the session as it was and once more per `--set`, side
 by side: profit, fill rate, and how far prices moved against us after fills. Pairs after one `--set` go
 together. It's the real bot on the recorded clock and network, so the same tape and settings always give
-the same answer, and nothing is seen before its time. The first replay of a tape asks Kalshi for all
-public trades in that window and for results (@@TOPUP@@).
-@@CHECK@@
+the same answer, and nothing is seen before its time. The first replay of a tape asks Kalshi for the
+public trades of every line that traded in that window (a few minutes for a big one), and for results.
+
+**Checked Dec 30 against real sessions.** Soccer, 35 lines: the replay placed the same 35 orders at the
+same prices. NBA and NHL, first 10 minutes: 1,442 orders against 1,404 live, and the reasons they came
+down agree within 7% for the three big ones. Of the two lines that filled live, the replay filled one
+(71 of 76 contracts) and missed the other (41 contracts). So compare a replay with another replay, not with the live run.
+
 It can't know how others would have reacted to different orders. Lines we weren't following have only
 Kalshi's best prices on tape, not the full book. Try settings on some sessions and check them on others:
-with a few games, the best-looking setting is mostly luck. A session takes about @@SIZE@@; delete old
+with a few games, the best-looking setting is mostly luck. 14 minutes of NBA and NHL took 2.4 MB; delete old
 files whenever you like. `TAPE_DIR=off` records none.
 
 ## Were they good fills? (`markout.py`)

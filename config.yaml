@@ -18,7 +18,8 @@ feed:
   stand_ins: [fanduel, draftkings]
   devig: power                    # power | multiplicative
   one_sided_power: 1.08           # books that show only the over pad it more: at least this much off
-  max_quote_age_s: 90             # 60s loop on the free plan. On Pro with --interval 10: 30
+  max_quote_age_s: 90             # 60s loop on the free plan. Measure before lowering it on Pro: on Dec 30
+                                  # about half the sportsbook prices were over 30s old when they reached us
   max_latency_s: 20               # an odds reply slower than this counts as a failure
   listing_refresh_s: 60           # how often to re-read which markets Kalshi lists
 
@@ -47,7 +48,8 @@ execution:
   min_net_edge_cents: 0.25        # after Kalshi's fee: no order ever rests with less than this
   toxic_ticks: 1                  # fair value fell this many cents: an order must earn its full edge or go
   max_passive_edge_ticks: 1       # tied for best and fair value up by no more than this: keep our place in line
-  min_order_life_s: 30            # no new order on odds that will be too old (max_quote_age_s) sooner than this
+  min_order_life_s: 0             # no new order on odds that will be too old (max_quote_age_s) sooner than this.
+                                  # 30 placed a quarter fewer orders on Dec 30, but lost the only 2 fills
 
 capital:
   max_total_capital_deployed: 160000   # dollars in orders and positions over all games

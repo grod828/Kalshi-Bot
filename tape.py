@@ -80,6 +80,18 @@ def source(url: str) -> tuple[str, str, dict]:
     return ("markets" if u.path.endswith("/markets") else ""), "", q
 
 
+AFTER = ("trades", "result", "full", "volumes")      # rows added late: not what the bot saw at that time
+
+
+def volumes(tickers, get, base: str) -> dict[str, float]:
+    """Contracts each line has traded so far, 100 lines per request."""
+    tickers, out = sorted(tickers), {}
+    for i in range(0, len(tickers), 100):
+        found = get(f"{base}/markets?tickers={','.join(tickers[i:i + 100])}&limit=100")
+        out.update({m["ticker"]: float(m.get("volume_fp") or 0) for m in found["markets"]})
+    return out
+
+
 class Tape:
     def __init__(self, path: str, about: dict, clock=time.time, log=print):
         self.path, self.clock, self.log = path, clock, log
@@ -148,6 +160,13 @@ class Tape:
             self._books({b["ticker"]: b["orderbook_fp"] for b in reply.get("orderbooks") or []})
         elif kind == "trades":
             self._new_trades(name, reply.get("trades") or [])
+
+    def last_volumes(self, get, base: str) -> None:
+        """At the end: how much each line has traded, so a first replay needn't ask about the ones
+        that didn't."""
+        if self.file:
+            now = volumes({t for group in self.sets for t in group}, get, base)
+            self._safely(lambda: self._row("volumes", v=now))
 
     def books(self, books: dict) -> None:
         """Books that came over the live stream: ticker -> orderbook_fp."""
