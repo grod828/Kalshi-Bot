@@ -388,6 +388,7 @@ What sellers of the over kept in the last hour before kickoff, against the last 
 | ...5 to 15¢ | 40 | +0.57¢ | +0.31 to +0.90 |
 | ...15 to 30¢ | 40 | +0.16¢ | -0.12 to +0.51 |
 | ...30¢ and up | 27 | -0.05¢ | -0.34 to +0.27 |
+| La Liga goalscorers | 26 | +0.07¢ | unproven |
 | La Liga corners | 40 | +0.38¢ | +0.06 to +0.69 |
 | Premier League corners | 40 | +0.02¢ | -0.31 to +0.42 |
 

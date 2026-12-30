@@ -216,7 +216,7 @@ MEASURED_EDGE = {"KXNFLREC": 0.0066, "KXNFLRSHYDS": 0.0042, "KXNFLRECYDS": 0.003
                  "KXEPLCORNERS": 0.0002, "KXLALIGACORNERS": 0.0038}
 # Goalscorers: 0.30c overall in 39 Premier League games to Dec 29, 2026 (likely 0.17 to 0.45), but
 # it was nearly all on longshots. (the over's price below this, dollars a contract). The other
-# leagues borrow these; 11 La Liga games leaned the same way.
+# leagues borrow these; 26 La Liga games: 0.07c, unproven.
 GOAL_EDGE = ((.15, 0.0055), (.30, 0.0016), (1.0, 0.0))
 MEASURED_EDGE.update({s: GOAL_EDGE for s in ALL_SERIES["soccer_goal"]})
 MIN_LINE_RISK = 40               # dollars: least put on a line we fund
