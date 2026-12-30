@@ -50,6 +50,8 @@ CREATE TABLE IF NOT EXISTS order_events (ts REAL, ticker TEXT, what TEXT, detail
 """
 UNKNOWN_WAIT_S = 30          # how long to wait for a missing order to show up before ruling it out
 
+OLD_FILL_S = 3600            # orders live 10 minutes at most, so an hour on, the exchange's
+                             # position list is up to date and its word is final
 GHOST_S = 3                  # Kalshi's book can still show an order this long after it's cancelled
 REJECT_WAIT_S = 60           # after a rejection (no funds, market paused), leave that market alone
 
@@ -161,7 +163,11 @@ class OrderManager:
         snap = Snapshot()
         ours: dict[str, float] = {}
         cost: dict[str, float] = {}
+        positions = {p["ticker"]: p for p in self.client.positions()}
         for r in self.con.execute("SELECT * FROM orders").fetchall():
+            if (r["status"] not in ("resting", "unknown") and r["ticker"] not in positions
+                    and self.clock() - r["created"] > OLD_FILL_S):
+                continue                             # the game is settled: no longer at risk
             ours[r["ticker"]] = ours.get(r["ticker"], 0) + r["filled"]
             cost[r["ticker"]] = cost.get(r["ticker"], 0) + r["filled"] * r["loss"]
             if r["status"] == "resting" and r["remaining"] > 0:
@@ -169,8 +175,7 @@ class OrderManager:
             elif r["status"] == "unknown":
                 snap.blocked.add(r["ticker"])
                 cost[r["ticker"]] += r["count"] * r["loss"]     # assume the worst: it's live
-        for p in self.client.positions():
-            t = p["ticker"]
+        for t, p in positions.items():
             ours[t] = max(ours.get(t, 0), abs(_num(p["position_fp"])))
             cost[t] = max(cost.get(t, 0), _num(p["market_exposure_dollars"]) + _num(p["fees_paid_dollars"]))
         self.ghosts = [g for g in self.ghosts if self.clock() - g[0] < GHOST_S]

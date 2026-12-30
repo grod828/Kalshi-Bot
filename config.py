@@ -39,6 +39,9 @@ KALSHI_SERIES = (ALL_SERIES if KALSHI_MARKET_SET == "all"
 # Only games on today's US Eastern date (run_phase1.py --today). Also limits what
 # the odds vendor returns, and so what it bills.
 TODAY_ONLY = os.getenv("TODAY_ONLY", "") == "1"
+# Ask the odds vendor only for games starting within this many hours (None: all listed).
+# run_demo.py sets it to its quoting window, so games we can't quote yet aren't billed.
+VENDOR_HOURS_AHEAD = None
 
 # Which side we bid, per market type (one-way). Yardage: we sell the
 # milestone overs retail likes (bid NO), like holding "under 40 yards".
