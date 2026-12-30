@@ -67,7 +67,7 @@ KALSHI_MARKET_SET=nfl ODDS_VENDOR=sportsgameodds python run_phase1.py --live --t
 ```
 
 - **First live run** (Texans at Eagles, Dec 24 2026): all 43 player lines matched, 0 orders.
-  FanDuel's assumed 5% juice is at most 1.8¢ on anytime TD and 0.7¢ on first TD, under the
+  The 5% juice we assumed then is at most 1.8¢ on anytime TD and 0.7¢ on first TD, under the
   2¢ floor. Kalshi's best ask was already at or below FanDuel on 30 of the 43.
 
 
@@ -165,8 +165,15 @@ By default (`KALSHI_MARKET_SET=pilot`) the bot scans only soccer total corners (
 
 **2¢ floor everywhere.** `min_edge` = 2¢ after fees is never overridden; volatility
 and ladder-model add-ons go on top. For the NFL markets (outside the pilot) this means
-first TD and anytime TD priced at FanDuel ÷ 1.05 only quote when FanDuel's price is
-around 45% or higher.
+first TD priced at FanDuel ÷ 1.05 only quotes when FanDuel's price is around 45% or higher.
+`run_demo.py` uses 1¢ instead (see "Staying first in line").
+
+**FanDuel's juice on anytime TD: 8%, measured** (Dec 30, 2026) from its closing prices and
+who really scored. About 5,650 lines this season say 13% (90% range 8–18%); the 2,022 of
+them matched to Kalshi's own settlements say 9% (2–16%). We use the low end, because too high
+a number overpays on every line at once. September and October were graded from box scores,
+where some players who never played can't be told apart, so 13% may run a little high.
+First TD hasn't been measured and stays at 5%.
 
 ### Volatility (`volatility.py`)
 
@@ -225,7 +232,7 @@ every listed market resolves No.
   trade before kickoff. On the demo site, filled contracts count against it too.
 - **Window:** quotes open 12 hours before kickoff and are pulled 2 minutes before it. The
   kickoff is the earlier of the odds vendor's and Kalshi's; with neither, never quoted.
-  Player props need +1¢ edge in the last 4 hours (lineup news); corners don't.
+  MLB props need +1¢ edge in the last 4 hours (lineup news). NFL props: see "NFL inactives".
 - `--any-time` prices games outside the window too, for research only.
 
 ### Versus Kalshi's own book (`book.py`)
@@ -329,7 +336,7 @@ settings, and save the private key as `kalshi_demo.key` in this folder (git igno
 
 **Practice odds** are made up from Kalshi's own production prices plus typical vig, because
 the free odds plan has no EPL or La Liga and real NFL touchdown odds leave no 2¢ edge
-(`--nfl` also assumes 25% juice instead of 5%, in practice mode only). They exercise the
+(`--nfl` also assumes 25% juice instead of the measured 8%, in practice mode only). They exercise the
 order code and say nothing about profit. With real odds, every pass bills the odds plan for each game it returns.
 
 **Each pass** reads what's resting and filled, prices the lines, then cancels what's wrong
@@ -340,18 +347,18 @@ smaller size is a decrease, so it keeps its place in line.
 re-reads the full order books and moves each order to 1¢ above the best competing bid.
 - **Every order is at the top or not there at all.** If being first would cost too much,
   the line is left out; nothing ever waits behind someone else.
-- The least it bids is the normal price (FanDuel + 3 points). The most is break-even against
-  fair value after fees (`TOP_MIN_EDGE`, or `--min-edge 1` for 1¢, and so on). The 2¢ floor
-  still applies to the research tools, but not here: on Ravens at Bengals (Dec 30) none of
-  21 lines left 2¢ at the top, and 4 or 5 broke even.
+- The least it bids is the normal price (FanDuel + 3 points). The most still keeps 1¢ of
+  edge after fees (`TOP_MIN_EDGE`, or `--min-edge`). The research tools still use 2¢.
+- Bids that add up to under 25 contracts, or a tenth of our order, don't count as
+  competition. Before, a rival with one contract could walk us from 40¢ to 48¢.
+- **Stake follows edge** at the price it actually bids: full size at 3¢, a third at 1¢.
 - It ties the best bid when buyers and sellers are only 1¢ apart: 1¢ more would trade at once.
-- The +1¢ for player props in the last 4 hours is off here, because it would leave almost
-  nothing to quote when most people trade. News protection covers that risk instead.
-- **What it costs:** on 84 touchdown lines in 14 games (Dec 25–28), selling at the top of the
-  book ended up 0.7¢ behind the last price before kickoff, on average. So break-even on paper
-  may lose a little in practice. Paper trading labels its results by floor, to compare them.
 - It removes its own orders from the book first, so it never outbids itself, and comes
   back down when rivals leave. A higher price buys fewer contracts, never more risk.
+
+**NFL inactives.** Teams name who isn't playing 90 minutes before kickoff. Player props need
+1¢ more edge until 100 minutes before, have no orders at all from 100 to 60 minutes before
+(orders expire by themselves at the 100-minute mark), and use the normal floor after that.
 
 **News protection** (`guard.py`), checked every 2 seconds. A game is pulled, all its orders
 in one request, when any of these happens:
@@ -386,8 +393,9 @@ post, so it's left for the results to decide.
   `demo_orders.sqlite`, so a restart remembers them.
 - If a new order gets no clear reply, that market waits until Kalshi shows what happened.
 - Only orders the bot placed are touched (`client_order_id` starts with `kb-`).
+- Only one copy can trade an account on one computer: two would cancel each other's orders.
 - It cancels everything and stops on Ctrl-C, a file called `STOP`, 3 failed passes in a
-  row, or equity down 15% on the day
+  row, or equity down 3% ($6,000) on the day
   (US Eastern; restarting the bot doesn't reset it). It also goes flat after any failed pass.
 
 **Limits:** demo prices and fills aren't like the real site's, and its corners books are
@@ -413,6 +421,15 @@ count, since those are the ones news causes. Checked on 318 real trades from Gia
 **What's recorded per fill** (`paper.sqlite`): price, fee, the sportsbooks' fair value at the
 time, Kalshi's middle price 1, 5 and 30 minutes later and just before the kickoff pull, the
 last fair value before the pull, and the final result once Kalshi settles it.
+
+**Ready for real money?** The report answers this itself: yes only when fills beat Kalshi's
+last price before kickoff, after fees, by more than luck, over at least 30 games.
+
+**What history says** (Dec 30, 2026). Real Kalshi touchdown trades from 91 games in November
+and December, last hour before kickoff, with these rules (1¢ floor, stake by edge):
+sellers finished 0.2¢ a contract ahead of the last price, about $5 a game. By final results
+they lost 2.2¢ a contract, anywhere from -5.0¢ to +0.6¢. **So no edge is proven.** It also
+flatters us: it uses FanDuel's closing price, which we wouldn't have known an hour before.
 
 **Reading the report:** the edge lines settle down long before the profit does. A positive
 edge that turns negative within minutes means people fill us just before the price moves.

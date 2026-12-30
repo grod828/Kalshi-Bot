@@ -424,10 +424,10 @@ class Practice(unittest.TestCase):
 
 
     def test_nfl_order_joins_the_best_offer_with_enough_edge(self):
-        for ask in range(19, 42):         # an hour out, so with the +1c lineup edge
+        for ask in range(19, 42):         # 3 hours out, so with the +1c before inactives
             market = {"yes_bid_dollars": f"0.{ask - 1:02d}", "yes_ask_dollars": f"0.{ask:02d}"}
             ticker = "KXNFLTD-26DEC24HOUPHI-PHITBIGSBY8-1"
-            key = MarketKey("nfl_attd", "26DEC24HOUPHI", "Tank Bigsby", None, start_ts=time.time() + 3600)
+            key = MarketKey("nfl_attd", "26DEC24HOUPHI", "Tank Bigsby", None, start_ts=time.time() + 3 * 3600)
 
             class Markets:
                 books = {ticker: from_market(market)}
@@ -436,7 +436,7 @@ class Practice(unittest.TestCase):
                     return {ticker: key}
             vendor, quotes = practice.PracticeOdds(Markets()).fetch()
             out, con = [], open_db(":memory:")
-            with mock.patch.object(config, "FD_ASSUMED_JUICE", practice.NFL_JUICE):
+            with mock.patch.object(config, "FD_JUICE", {"nfl_attd": practice.NFL_JUICE}):
                 run_audit_pass(match_markets({ticker: key}, vendor), {ticker: key}, quotes, Config(),
                                con, vendor_markets=vendor, desired=out)
             con.close()
@@ -469,36 +469,36 @@ class TopOfBook(Base):
         self.assertEqual(self.tick()[:2], (40, "first"))
 
     def test_answers_when_outbid_up_to_the_limit_then_steps_back(self):
-        self.assertEqual(self.tick(n40=10)[:2], (41, "first"))
-        self.assertEqual(self.tick(n42=10)[:2], (43, "first"))
-        self.assertEqual(self.tick(n44=10)[:2], (44, "tied"))
-        self.assertEqual(self.tick(n45=10)[:2], ([], "out"))        # never waits behind anyone
-        self.assertEqual(self.tick(n40=10)[:2], (41, "first"))
+        self.assertEqual(self.tick(n40=60)[:2], (41, "first"))
+        self.assertEqual(self.tick(n42=60)[:2], (43, "first"))
+        self.assertEqual(self.tick(n44=60)[:2], (44, "tied"))
+        self.assertEqual(self.tick(n45=60)[:2], ([], "out"))        # never waits behind anyone
+        self.assertEqual(self.tick(n40=60)[:2], (41, "first"))
 
     def test_never_outbids_itself(self):
-        self.tick(n41=10)
+        self.tick(n41=60)
         for _ in range(5):
             price, where, did = self.tick()
             self.assertEqual((price, where, did["kept"]), (42, "first", 1))
         self.assertEqual(len(self.ex.orders), 1)
 
     def test_sharing_a_price_with_a_rival_is_not_leading(self):
-        self.tick(n41=10)                                           # we rest at 42
-        self.assertEqual(self.tick(n42=25)[:2], (43, "first"))
+        self.tick(n41=60)                                           # we rest at 42
+        self.assertEqual(self.tick(n42=60)[:2], (43, "first"))
 
     def test_comes_back_down_when_rivals_leave_but_not_for_one_cent(self):
-        self.tick(n42=10)                                           # we rest at 43
-        self.assertEqual(self.tick(n41=10)[0], 43)
-        self.assertEqual(self.tick(n40=10)[0], 41)
+        self.tick(n42=60)                                           # we rest at 43
+        self.assertEqual(self.tick(n41=60)[0], 43)
+        self.assertEqual(self.tick(n40=60)[0], 41)
 
     def test_never_reaches_the_ask(self):
-        self.assertEqual(self.tick(n41=10, y58=10)[:2], (41, "tied"))   # NO ask is 42
-        self.assertEqual(self.tick(n39=10, y60=10)[1], "out")           # ask 40: would fill at once
+        self.assertEqual(self.tick(n41=60, y58=10)[:2], (41, "tied"))   # NO ask is 42
+        self.assertEqual(self.tick(n39=60, y60=10)[1], "out")           # ask 40: would fill at once
         self.assertEqual(self.ex.live(), [])
 
     def test_paying_more_never_risks_more(self):
         d = self.desired(n=500)
-        self.tick(d, n43=10)
+        self.tick(d, n43=60)
         o = self.ex.live()[0]
         self.assertEqual(o["left"], 454)                            # 500 x 40c = $200 = 454 x 44c
         self.assertLessEqual(o["left"] * .44, d.risk)
@@ -508,8 +508,30 @@ class TopOfBook(Base):
         self.tick(d)
         self.ex.fill("o1", 30)
         self.assertEqual(self.tick(d)[2]["kept"], 1)
-        self.tick(d, n40=10)
+        self.tick(d, n40=60)
         self.assertEqual(self.ex.live()[0]["left"], math.floor(40 / .41) - 30)
+
+    def test_one_contract_cannot_walk_us_up(self):
+        for rival in range(39, 45):
+            self.assertEqual(self.tick(**{f"n{rival}": 1})[:2], (40, "first"))
+        self.assertEqual(self.tick(n41=49, n43=1)[0], 42)           # together they add up to 50
+        self.assertEqual(self.tick(self.desired(n=100), n41=24)[0], 40)
+        self.assertEqual(self.tick(self.desired(n=100), n41=25)[0], 42)
+
+    def test_stake_follows_the_edge_at_the_price_we_bid(self):
+        d = dataclasses.replace(self.desired(n=1000), fair=.45)     # 5c of edge at 40c
+        size = lambda rival: self.tick(d, **{f"n{rival}": 500}) and self.ex.live()[0]["left"]
+        self.assertEqual(size(39), 1000)
+        self.assertEqual(size(42), math.floor(400 * 2 / 3 / .43 + 1e-9))   # 2c left: two thirds
+        self.assertEqual(size(43), math.floor(400 / 3 / .44 + 1e-9))       # 1c left: a third
+
+    def test_what_we_hold_counts_toward_the_stake(self):
+        d = dataclasses.replace(self.desired(n=700), fair=.42, max_price_cents=41)   # after 300 filled
+        snap = Snapshot(filled={T1: 300})
+        go = lambda cents: [o.contracts for o in top_of_book.target(
+            [d], {T1: 300}, snap, {T1: Depth(no=((cents - 1, 500.0),))}, None)[0]]
+        self.assertEqual(go(41), [math.floor(1000 * .4 / 3 / .41) - 300] if 1000 * .4 / 3 / .41 > 301 else [])
+        self.assertEqual(go(40), [366])                             # 2c: 666 in all
 
     def test_max_counts_filled_contracts(self):
         snap = Snapshot(filled={T1: 3, T2: 5})
@@ -517,8 +539,8 @@ class TopOfBook(Base):
         self.assertEqual([(d.ticker, d.contracts) for d in orders], [(T1, 2)])
 
     def test_sub_cent_rivals(self):
-        self.assertEqual(self.tick(n41=10)[0], 42)
-        depth = Depth(no=((41.5, 10.0),), yes=((56.5, 5.0),))       # NO ask 43.5
+        self.assertEqual(self.tick(n41=60)[0], 42)
+        depth = Depth(no=((41.5, 60.0),), yes=((56.5, 5.0),))       # NO ask 43.5
         self.assertEqual(top_of_book.best_price(self.desired(), depth, {}), (42, "first"))
 
     def test_rejected_market_is_left_alone_for_a_minute(self):
@@ -540,7 +562,7 @@ class TopOfBook(Base):
             return [self.desired()], {}
 
         def sleep(s):                                               # a rival shows up mid-wait
-            self.ex.rivals[T1] = {"no": {41: 10}}
+            self.ex.rivals[T1] = {"no": {41: 60}}
         run_demo.trade(self.om, plan, 2, 60, sleep=sleep, stop_file="/nonexistent/STOP")
         prices = [100 - round(float(o["price"]) * 100) for o in self.ex.orders.values()]
         self.assertEqual((prices, len(plans)), ([40, 42], 2))
@@ -735,14 +757,14 @@ class AccountLimits(Base):
             db = os.path.join(d, "x.sqlite")
             a = self.manager(db)
             self.assertEqual(a.day_start(1_000), 1_000)
-            self.ex.cash = 840
+            self.ex.cash = 965
             b = self.manager(db)
             why = run_demo.trade(b, lambda s: ([want()], {}), 1, 1, sleep=lambda s: None,
                                  stop_file="/nonexistent/STOP")
             self.assertIn("daily limit", why)
             self.assertEqual(self.ex.orders, {})
             self.now += 86_400
-            self.assertEqual(b.day_start(840), 840)
+            self.assertEqual(b.day_start(965), 965)
 
     def test_fill_limit_never_below_one_order(self):
         self.assertEqual(fill_limit([want(n=100)], 2_000), 100)
@@ -752,6 +774,21 @@ class AccountLimits(Base):
     def test_groups_are_removed_at_the_end(self):
         run_demo.trade(self.om, lambda s: ([want()], {}), 1, 1, sleep=lambda s: None, stop_file="/nonexistent/STOP")
         self.assertEqual(self.ex.groups, {})
+
+
+class OneCopy(unittest.TestCase):
+    def test_second_copy_is_refused_until_the_first_is_gone(self):
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(tempfile, "gettempdir", lambda: d):
+            first = run_demo.only_copy("demo A")
+            with self.assertRaises(SystemExit):
+                run_demo.only_copy("demo A")
+            run_demo.only_copy("demo B").close()
+            first.close()
+            run_demo.only_copy("demo A").close()
+
+    def test_says_why_nothing_was_posted(self):
+        self.assertEqual(run_demo.why_nothing({"a": {"skipped": {"x": 2, "y": 5}}, "b": {"skipped": {"x": 4}}}),
+                         "x (6 lines)")
 
 
 class PricingPass(unittest.TestCase):
@@ -777,7 +814,7 @@ class PricingPass(unittest.TestCase):
         self.assertGreaterEqual(fair_no - d.loss_at(d.max_price_cents), .02)        # the most we'd pay
         self.assertLess(fair_no - d.loss_at(d.max_price_cents + 1), .02)
 
-    def test_demo_and_paper_bid_down_to_break_even(self):
+    def test_demo_and_paper_keep_one_cent(self):
         out, con = [], open_db(":memory:")
         self.addCleanup(con.close)
         key = MarketKey("corners", "26DEC26AVLLEE", "", 10.0, start_ts=time.time() + 3600)
@@ -785,8 +822,9 @@ class PricingPass(unittest.TestCase):
         run_audit_pass(match_markets({T2: key}, {"v": key}), {T2: key}, quotes, run_demo.strategy(), con,
                        vendor_markets={"v": key}, desired=out)
         fair_no = 1 - BookQuote("fanduel", 100, -150).fair_yes()
-        self.assertGreaterEqual(fair_no - out[0].loss_at(out[0].max_price_cents), 0)
-        self.assertLess(fair_no - out[0].loss_at(out[0].max_price_cents + 1), 0)
+        self.assertGreaterEqual(fair_no - out[0].loss_at(out[0].max_price_cents), .01)
+        self.assertLess(fair_no - out[0].loss_at(out[0].max_price_cents + 1), .01)
+        self.assertAlmostEqual(out[0].fair, fair_no)
 
     def test_held_contracts_shrink_the_order(self):
         _, (full,) = self.run_pass()

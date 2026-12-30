@@ -296,6 +296,24 @@ class Money(Base):
         self.assertIn("Too early to judge: 1 of", paper.report(self.ledger))
         self.assertEqual(paper.report(paper.Ledger(":memory:")), "No paper fills yet.")
 
+    def test_marks_go_on_while_we_have_no_orders(self):
+        self.fill()
+        self.k.no, self.k.yes = {35: 50}, {63: 50}
+        self.now = self.ledger.rows()[0]["ts"] + 61
+        self.ex.note([], {T: (GAME, .57, self.now)})                # e.g. waiting for inactives
+        self.assertAlmostEqual(self.ledger.rows()[0]["m1"], .36)
+
+    def test_verdict_needs_enough_games_and_more_than_luck(self):
+        def say(edges):
+            rows = [{"game": f"G{i}", "n": 100, "e": e} for i, e in enumerate(edges)]
+            return paper.verdict(rows, lambda r: r["e"])
+        self.assertIn("NOT YET: 29 of", say([.01] * 29))
+        self.assertIn("LOOKS REAL", say([.01, .02] * 15))
+        self.assertIn("NO:", say([.10, -.09] * 15))
+        self.assertIn("NO:", say([-.01, -.02] * 15))
+        many = [{"game": "G", "n": 1, "e": .01}] * 500              # one game is one game
+        self.assertIn("NOT YET: 1 of", paper.verdict(many, lambda r: r["e"]))
+
     def test_whole_loop(self):
         def plan(snap):
             d = dataclasses.replace(self.want(price=40), odds_ts=self.now)

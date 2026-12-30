@@ -13,7 +13,8 @@ Fair value = weighted no-vig consensus of Pinnacle/Circa/BookMaker. Quote only w
 the counterparty beats DK/FD by ≥1¢ AND we keep ≥2¢ vs fair. $200k bankroll,
 $2,000 (1%) worst-case per game, all lines and markets on it counted together.
 Quoting window in `config.py`: open 12h before start, pull 2 min before start, +1¢
-min_edge on player props in the lineup-risk window (last 4h).
+min_edge on NFL props until 100 min before kickoff, no orders from 100 to 60 min before
+(inactives list), and the normal floor after that.
 
 ## File map (read in this order)
 
@@ -113,7 +114,7 @@ min_edge on player props in the lineup-risk window (last 4h).
     (Pre-game-only means capital locks up from fill until settlement — did
     settlement lag ever constrain your deployable bankroll?)
 18. What's your kill-switch list? Ours: any failed pass pulls every order; 3 in a row,
-    a 15% loss on the day or a STOP file ends the run; orders expire at the kickoff pull.
+    a 3% loss on the day or a STOP file ends the run; orders expire at the kickoff pull.
 19. Outliers: we **refuse to quote when edge > 8¢ or the sharps disagree by > 4¢**,
     on the theory that a huge edge usually means our fair is wrong (stale book,
     bad mapping, unseen news), and because size = budget ÷ price, a cheap outlier

@@ -226,9 +226,9 @@ class OrderManager:
             for i, o in enumerate(orders):
                 expires = o["expires"] or now
                 renew = (o["expires"] == 0 or                       # adopted: expiry unknown to us
-                         (expires - now < config.ORDER_RENEW_S and d and expires < d.pull_ts - 1))
+                         (expires - now < config.ORDER_RENEW_S and d and expires < d.gone_by - 1))
                 good = (d and i == 0 and o["side"] == d.side and o["price"] == d.price_cents
-                        and not renew and now < d.pull_ts
+                        and not renew and now < d.gone_by
                         and o["remaining"] >= 0.5 * d.contracts)    # else worth losing our place
                 exposed = o["remaining"]             # before shrinking: some may just have filled
                 if good and o["remaining"] > d.contracts:
@@ -269,7 +269,7 @@ class OrderManager:
                        "Kalshi rejected it; trying again within a minute"
                        if now < self.rest_until.get(ticker, 0) else
                        "filled while repricing" if n < 1 else
-                       "too close to kickoff" if d.pull_ts - now < 1 else
+                       "too close to kickoff" if d.gone_by - now < 1 else
                        "would fill at once" if top and top.ask is not None and d.price_cents >= top.ask else
                        "over the per-game cap" if n * d.loss > room + 0.01 else
                        "over the account-wide limit" if n * d.loss > total + 0.01 else
@@ -282,7 +282,7 @@ class OrderManager:
                     self.said[ticker] = why
                 continue
             self.said.pop(ticker, None)
-            if self._create(d, n, min(d.pull_ts, now + config.ORDER_TTL_S), groups[d.game]):
+            if self._create(d, n, min(d.gone_by, now + config.ORDER_TTL_S), groups[d.game]):
                 did["placed"] += 1
                 kept_risk[d.game] = kept_risk.get(d.game, 0) + n * d.loss
             else:

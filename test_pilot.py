@@ -3,6 +3,7 @@ Run: python -m unittest -v"""
 import math
 import sqlite3
 import unittest
+from unittest import mock
 
 import audit
 import config
@@ -146,8 +147,11 @@ class FanDuelPricingTests(unittest.TestCase):
                                (ts,)).fetchone()
         return st["nfl_attd"], row
 
-    def test_fair_is_fanduel_over_1_05(self):
+    def test_fair_is_fanduel_over_its_measured_juice(self):
         _, (fair, _, _) = self.run_pass(125)
+        self.assertAlmostEqual(fair, american_to_prob(125) / (1 + config.FD_JUICE["nfl_attd"]))
+        with mock.patch.object(config, "FD_JUICE", {}):             # not measured: the assumption
+            _, (fair, _, _) = self.run_pass(125, ts=self.T0 + 1)
         self.assertAlmostEqual(fair, american_to_prob(125) / 1.05)
 
     def test_quotes_at_fanduels_price(self):
@@ -158,8 +162,8 @@ class FanDuelPricingTests(unittest.TestCase):
         self.assertGreaterEqual(edge, StratConfig().min_edge)
 
     def test_two_cent_floor_refuses_thin_lines(self):
-        # +125 (44.4%): FanDuel's 5% juice is only ~2.1c, minus rounding -> under 2c
-        _, (_, quotable, reason) = self.run_pass(125)
+        # +275 (26.7%): FanDuel's 8% juice is only ~2.0c, minus rounding -> under 2c
+        _, (_, quotable, reason) = self.run_pass(275)
         self.assertEqual(quotable, 0)
         self.assertIn("band empty", reason)
 

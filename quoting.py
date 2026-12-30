@@ -163,6 +163,8 @@ class Desired:
     max_price_cents: int = 0            # top_of_book.py may bid up to here (0: don't)
     fees: FeeSchedule | None = None     # to reprice; None: keep the fee inside `loss`
     note: str = ""       # why this price, for the log
+    until: float = 0.0   # must be gone by this earlier time too (0: only pull_ts)
+    fair: float | None = None   # what one contract is worth to us, in dollars; sizes the order
     odds_ts: float = 0.0 # when the odds behind it were last confirmed; 0: unknown, too old
 
     def loss_at(self, cents: int) -> float:
@@ -176,6 +178,18 @@ class Desired:
     def risk(self) -> float:
         return self.contracts * self.loss
 
+    @property
+    def gone_by(self) -> float:
+        return min(self.pull_ts, self.until or self.pull_ts)
+
+
+def quiet_start(start_ts: float | None, now: float, market_type: str) -> float:
+    """When to be out for the NFL inactives list; 0 if that doesn't apply or has passed."""
+    if start_ts is None or market_type not in config.INACTIVES_TYPES:
+        return 0.0
+    at = start_ts - config.INACTIVES_QUIET_MIN[0] * 60
+    return at if now < at else 0.0
+
 
 def quote_window(start_ts: float | None, now: float, market_type: str) -> tuple[str, float]:
     """(why we may not quote now, or "", extra edge required). Pre-game only:
@@ -188,6 +202,10 @@ def quote_window(start_ts: float | None, now: float, market_type: str) -> tuple[
         return "outside quoting window: pulled for game start", 0.0
     if left > config.QUOTE_OPEN_HOURS_BEFORE_START * 3600:
         return "outside quoting window: not open yet", 0.0
+    if market_type in config.INACTIVES_TYPES:
+        if config.INACTIVES_QUIET_MIN[1] * 60 < left <= config.INACTIVES_QUIET_MIN[0] * 60:
+            return "waiting for the NFL inactives list", 0.0
+        return "", config.LINEUP_WINDOW_EXTRA_EDGE if quiet_start(start_ts, now, market_type) else 0.0
     lineup = (market_type in config.LINEUP_RISK_TYPES
               and left <= config.LINEUP_RISK_WINDOW_H * 3600)
     return "", config.LINEUP_WINDOW_EXTRA_EDGE if lineup else 0.0

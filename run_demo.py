@@ -9,7 +9,7 @@
                                           add --nfl for touchdowns
   python run_demo.py --report             what paper trading has made so far
 
-  --min-edge C      least edge after fees, in cents, for being first in line (default 0)
+  --min-edge C      least edge after fees, in cents, for being first in line (default 1)
   --passes N        stop after N passes        --interval S    seconds between passes
   --open-hours H    quote games up to H hours away (default 12); the kickoff pull
                     can't be changed           --max N         most contracts per line,
@@ -25,12 +25,19 @@ connection instead, each order expires by itself within 10 minutes.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import dataclasses
 import os
 import signal
+import tempfile
 import time
 import urllib.parse
 from concurrent.futures import ThreadPoolExecutor
+
+try:
+    import fcntl
+except ImportError:                                  # Windows has no fcntl
+    fcntl = None
 
 import config
 import kalshi_client
@@ -59,6 +66,32 @@ def in_line(places: dict) -> str:
             + (f", {places['out']} left out (no room to be first within our limits)" if places["out"] else ""))
 
 
+def why_nothing(by_type: dict) -> str:
+    """The commonest reason lines weren't priced, from audit.run_audit_pass's counts."""
+    why: dict[str, int] = {}
+    for st in by_type.values():
+        for reason, n in st["skipped"].items():
+            why[reason] = why.get(reason, 0) + n
+    top = max(why, key=why.get, default="")
+    return f"{top} ({why[top]} lines)" if top else "no line has enough edge"
+
+
+def only_copy(account: str):
+    """Refuse to start while another copy trades the same account on this computer: each
+    would cancel the other's orders. The lock goes away by itself if a copy crashes."""
+    if fcntl is None:                                # Windows
+        return None
+    name = hashlib.sha256(account.encode()).hexdigest()[:16]
+    f = open(os.path.join(tempfile.gettempdir(), f"kalshi-bot-{name}.lock"), "w")
+    try:
+        fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        f.close()
+        raise SystemExit("Another copy of the bot is already running on this account. Stop it "
+                         "first (Ctrl-C in its window), then start again.")
+    return f                                         # keep it: closing the file lets go
+
+
 def plan(vendor, snap: Snapshot, con, env: str = "demo") -> tuple[list, dict]:
     """One pricing pass on the demo (paper: real) site's markets -> (the orders we want, before
     top_of_book.py moves them to the front of the line; every line's odds, for guard.py)."""
@@ -68,9 +101,11 @@ def plan(vendor, snap: Snapshot, con, env: str = "demo") -> tuple[list, dict]:
         kalshi, (markets, quotes) = k.result(), v.result()
     desired: list = []
     odds: dict = {}
-    run_audit_pass(match_markets(kalshi, markets), kalshi, quotes, strategy(), con,
+    st = run_audit_pass(match_markets(kalshi, markets), kalshi, quotes, strategy(), con,
                    fees_by_ticker=demo.fees, vendor_markets=markets, books=demo.books,
                    filled=snap.filled, risk_used=snap.risk, desired=desired, odds=odds)
+    if not desired:
+        print("        nothing to post: " + why_nothing(st))
     return desired, odds
 
 
@@ -179,8 +214,9 @@ def terminate(*_):
 
 def run_paper(vendor, con, a) -> None:
     """The same loop on Kalshi's real market data, filling from its real trades."""
+    lock = only_copy("paper " + os.getcwd())         # noqa: F841  held until we exit
     ledger, cfg = paper.Ledger(), StratConfig()
-    ex = paper.PaperExchange(ledger, cfg.bankroll, ("practice" if a.practice else config.VENDOR) + f", {a.min_edge:g}c floor")
+    ex = paper.PaperExchange(ledger, cfg.bankroll, ("practice" if a.practice else config.VENDOR) + f", {a.min_edge:g}c floor, sized by edge")
     om = OrderManager(kalshi_client.DemoClient("paper", "", transport=ex), "paper_orders.sqlite",
                       budget=cfg.event_budget)
 
@@ -215,12 +251,9 @@ def main() -> None:
     ap.add_argument("--open-hours", type=float)
     ap.add_argument("--max", type=int, help="most contracts per line, filled ones included")
     ap.add_argument("--min-edge", type=float, default=config.TOP_MIN_EDGE * 100, metavar="CENTS",
-                    help="least edge after fees to be first (default %(default)g; 2 = the old floor)")
+                    help="least edge after fees to be first (default %(default)g)")
     a = ap.parse_args()
     config.TOP_MIN_EDGE = a.min_edge / 100
-    # The +1c for player props near kickoff would empty the book just when most people
-    # trade. guard.py watches for news every 2 seconds instead.
-    config.LINEUP_WINDOW_EXTRA_EDGE = 0.0
     if a.dry and a.paper:
         ap.error("--dry shows the plan once, --paper keeps trading: choose one")
     if a.report:
@@ -241,7 +274,7 @@ def main() -> None:
         vendor = practice.PracticeOdds(nfl=a.nfl)
         if a.nfl:
             config.KALSHI_SERIES = practice.NFL_SERIES
-            config.FD_ASSUMED_JUICE = practice.NFL_JUICE
+            config.FD_JUICE = {"nfl_attd": practice.NFL_JUICE}
         print("PRACTICE ODDS: made up from Kalshi's own prices. Results say nothing about profit.")
     elif config.VENDOR == "mock":
         raise SystemExit("Choose odds: --practice, or set ODDS_VENDOR=sportsgameodds")
@@ -270,6 +303,7 @@ def main() -> None:
         return
     if not config.KALSHI_DEMO_KEY_ID:
         raise SystemExit("Set KALSHI_DEMO_KEY_ID and KALSHI_DEMO_KEY_PATH first (see README), or use --dry")
+    lock = only_copy("demo " + config.KALSHI_DEMO_KEY_ID)    # noqa: F841  held until we exit
     client = kalshi_client.DemoClient(config.KALSHI_DEMO_KEY_ID, config.KALSHI_DEMO_KEY_PATH)
     om = OrderManager(client, budget=StratConfig().event_budget)
     print(f"DEMO site only: {kalshi_client.DEMO_HOST}. Ctrl-C or a {config.STOP_FILE} file stops it.")

@@ -23,7 +23,7 @@ from mapping import Mapping, MarketKey, ladder_group
 from pricing import BookQuote, american_to_prob, consensus_fair, field_consensus, sharp_spread
 import volatility
 from quoting import Config as StratConfig
-from quoting import Desired, cap_game_risk, compute_quote, quote_window
+from quoting import Desired, cap_game_risk, compute_quote, quiet_start, quote_window
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS coverage (
@@ -102,11 +102,12 @@ def _ladder_inputs(kmk: MarketKey, vendor_id: str, vendor_markets: dict,
             config.LADDER_MODEL_EXTRA_EDGE, "")
 
 
-def _fanduel_inputs(books: dict[str, BookQuote], now: float, two_sided: bool = False):
+def _fanduel_inputs(books: dict[str, BookQuote], now: float, two_sided: bool = False,
+                    juice: float | None = None):
     """Fair value from FanDuel, which is also the price Kalshi users are compared
     against. two_sided (corners): FanDuel's own over/under, vig removed; a line
     without both sides is skipped (the under is also what our YES bid must beat).
-    Otherwise: FanDuel's yes price / (1 + assumed juice).
+    Otherwise: FanDuel's yes price / (1 + juice).
     Returns (fair, retail, skip_reason)."""
     fd = books.get("fanduel")
     if fd is None or (fd.yes_american is None and fd.no_american is None):
@@ -119,17 +120,18 @@ def _fanduel_inputs(books: dict[str, BookQuote], now: float, two_sided: bool = F
         return fd.fair_yes(), [fd], ""
     if fd.yes_american is None:
         return None, [], "no FanDuel price"
-    return american_to_prob(fd.yes_american) / (1 + config.FD_ASSUMED_JUICE), [fd], ""
+    return american_to_prob(fd.yes_american) / (1 + (config.FD_ASSUMED_JUICE if juice is None else juice)), [fd], ""
 
 
-def _second_opinion(books: dict[str, BookQuote], now: float, two_sided: bool) -> float | None:
+def _second_opinion(books: dict[str, BookQuote], now: float, two_sided: bool,
+                    juice: float | None = None) -> float | None:
     """How far DraftKings' fair price is from FanDuel's, worked out the same way. None
     if DraftKings has no fresh price here: then FanDuel stands alone."""
     dk = books.get("draftkings")
     if dk is None:
         return None
-    one, *_ = _fanduel_inputs({"fanduel": dk}, now, two_sided)
-    two, *_ = _fanduel_inputs(books, now, two_sided)
+    one, *_ = _fanduel_inputs({"fanduel": dk}, now, two_sided, juice)
+    two, *_ = _fanduel_inputs(books, now, two_sided, juice)
     return abs(one - two) if one is not None and two is not None else None
 
 
@@ -248,9 +250,9 @@ def run_audit_pass(
         line_cfg = dataclasses.replace(strat, **config.QUOTE_RULES.get(mtype, {}))
         if mtype in config.FAIR_FROM_FANDUEL:
             fair, retail, skip = _fanduel_inputs(vendor_quotes.get(m.vendor_id, {}), ts,
-                                                 two_sided=mtype in config.FD_TWO_SIDED)
+                                                 mtype in config.FD_TWO_SIDED, config.FD_JUICE.get(mtype))
             spread = _second_opinion(vendor_quotes.get(m.vendor_id, {}), ts,
-                                     mtype in config.FD_TWO_SIDED)
+                                     mtype in config.FD_TWO_SIDED, config.FD_JUICE.get(mtype))
             sharps = [q for b, q in vendor_quotes.get(m.vendor_id, {}).items() if b in config.SHARP_BOOKS]
             sharp = consensus_fair(sharps, max_age_s=config.MAX_QUOTE_AGE_S, now=ts, method=config.DEVIG)
             if config.SHARP_FIRST and fair is not None and sharp is not None:
@@ -327,12 +329,14 @@ def run_audit_pass(
                 orders, max(0.0, strat.event_budget - (risk_used or {}).get(game, 0.0)))):
             contracts[i] = n
             if desired is not None and n > 0:
-                m, mtype, kmk, _, _, q, _ = priced[i]
+                m, mtype, kmk, _, fair, q, _ = priced[i]
                 start = kickoff(kmk, (vendor_markets or {}).get(m.vendor_id))
                 desired.append(Desired(
                     m.kalshi_ticker, q.side, q.price_cents, n, q.price_cents / 100 + q.fee, game,
                     start - config.QUOTE_PULL_MIN_BEFORE_START * 60 if start else 0.0,
                     max_price_cents=q.max_cents,
+                    until=quiet_start(start, ts, mtype),
+                    fair=fair if q.side == "yes" else 1 - fair,
                     fees=fees_by_ticker.get(m.kalshi_ticker) or strat.fees,
                     odds_ts=odds_ts[m.kalshi_ticker]))
 

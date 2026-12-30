@@ -110,6 +110,11 @@ class PaperExchange:
         """What the pricing pass knows; called once a pass."""
         self.info.update({d.ticker: d for d in base})
         self.odds = odds
+        if not base:                                 # nobody will ask for books until we quote
+            try:                                     # again, but earlier fills still need prices
+                self.refresh([])
+            except OSError:
+                pass
         try:
             self.settle_finished()
         except OSError:
@@ -398,6 +403,28 @@ def _average(rows, value) -> str:
     return f"{100 * sum(v * n for v, n in got) / sum(n for _, n in got):+.1f}c a contract ({len(got)} fills)"
 
 
+WINDOWS = (("last hour before kickoff", 0, 3600), ("1 to 6 hours before", 3600, 6 * 3600),
+           ("more than 6 hours before", 6 * 3600, float("inf")))
+
+
+def verdict(rows: list, edge) -> str:
+    """Do our fills beat Kalshi's last price before kickoff by more than luck? Each game
+    counts once: its lines move together. Far quicker to show than profit does."""
+    games: dict[str, list] = defaultdict(lambda: [0.0, 0.0])
+    for r in rows:
+        if edge(r) is not None:
+            games[r["game"]][0] += r["n"] * edge(r)
+            games[r["game"]][1] += r["n"]
+    per = [100 * won / n for won, n in games.values()]
+    if len(per) < MIN_GAMES:
+        return f"NOT YET: {len(per)} of at least {MIN_GAMES} games."
+    mean = sum(per) / len(per)
+    luck = 2 * math.sqrt(sum((x - mean) ** 2 for x in per) / (len(per) - 1) / len(per))
+    if mean > luck:
+        return f"THE EDGE LOOKS REAL: {mean:+.2f}c a contract per game, luck is about {luck:.2f}c."
+    return f"NO: {mean:+.2f}c a contract per game is not better than luck (about {luck:.2f}c)."
+
+
 def report(ledger: Ledger) -> str:
     out = []
     for odds in sorted({r["odds"] for r in ledger.rows()}):
@@ -419,6 +446,12 @@ def report(ledger: Ledger) -> str:
         for col, label in (("m1", "1 minute later"), ("m5", "5 minutes later"),
                            ("m30", "30 minutes later"), ("close_mid", "last before pull")):
             out.append(f"  {label:36s}  {_average(rows, less(col))}")
+        out.append("The same, last before pull, by when it filled:")
+        for label, lo, hi in WINDOWS:
+            part = [r for r in rows if lo <= r["pull_ts"] - r["ts"] < hi]
+            if part:
+                out.append(f"  {label:36s}  {_average(part, less('close_mid'))}")
+        out.append("Ready for real money? " + verdict(rows, less("close_mid")))
         profit: dict[str, float] = defaultdict(float)
         for r in done:
             profit[r["game"]] += r["n"] * (r["payout"] - cost(r))
