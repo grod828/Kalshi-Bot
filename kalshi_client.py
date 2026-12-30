@@ -23,6 +23,8 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
+from book import Depth, depth_from_api
+
 DEMO_HOST = "https://demo-api.kalshi.co"
 ROOT = "/trade-api/v2"
 ORDERS = "/portfolio/events/orders"
@@ -83,7 +85,7 @@ class DemoClient:
                    # signed over the path WITHOUT query parameters
                    "KALSHI-ACCESS-SIGNATURE": sign(self.key, (ts + method + ROOT + path).encode()),
                    "Content-Type": "application/json", "Accept": "application/json"}
-        url = DEMO_HOST + ROOT + path + ("?" + urllib.parse.urlencode(params) if params else "")
+        url = DEMO_HOST + ROOT + path + ("?" + urllib.parse.urlencode(params, doseq=True) if params else "")
         req = urllib.request.Request(url, method=method, headers=headers,
                                      data=json.dumps(body).encode() if body is not None else None)
         try:
@@ -139,6 +141,14 @@ class DemoClient:
         """Cash plus the value of open positions, in dollars."""
         b = self.call("GET", "/portfolio/balance")
         return float(b["balance_dollars"]) + float(b.get("portfolio_value_dollars") or 0)
+
+    def depths(self, tickers: list[str]) -> dict[str, Depth]:
+        """Full order books, up to 100 markets per request."""
+        out = {}
+        for i in range(0, len(tickers), 100):
+            data = self.call("GET", "/markets/orderbooks", {"tickers": tickers[i:i + 100]})
+            out.update({b["ticker"]: depth_from_api(b["orderbook_fp"]) for b in data["orderbooks"]})
+        return out
 
     def create(self, body: dict) -> dict:
         return self.call("POST", ORDERS, body=body)

@@ -41,6 +41,8 @@ CREATE TABLE IF NOT EXISTS order_events (ts REAL, ticker TEXT, what TEXT, detail
 """
 UNKNOWN_WAIT_S = 30          # how long to wait for a missing order to show up before ruling it out
 
+REJECT_WAIT_S = 60           # after a rejection (no funds, market paused), leave that market alone
+
 
 def ticker_game(ticker: str) -> str | None:
     """'KXEPLCORNERS-26DEC26AVLLEE-8' -> the audit's id for that game; None if not ours."""
@@ -67,6 +69,8 @@ class OrderManager:
     def __init__(self, client: DemoClient, db: str = "demo_orders.sqlite", clock=time.time,
                  budget: float = 2_000.0, log=print):
         self.client, self.clock, self.budget, self.log = client, clock, budget, log
+        self.said: dict[str, str] = {}               # ticker -> last reason for skipping it
+        self.rest_until: dict[str, float] = {}       # ticker -> no new order before this
         self.con = sqlite3.connect(db)
         self.con.row_factory = sqlite3.Row
         self.con.executescript(SCHEMA)
@@ -161,7 +165,7 @@ class OrderManager:
 
     # -------------------------------------------------------------- reconcile
     def reconcile(self, desired: list[Desired], snap: Snapshot, books: dict | None = None) -> dict:
-        """Returns counts of what was done. books: ticker -> book.Book of the DEMO market."""
+        """Returns counts of what was done. books: ticker -> book.Book or book.Depth."""
         now = self.clock()
         did = dict(kept=0, placed=0, cancelled=0, shrunk=0, skipped=0)
         want = {d.ticker: d for d in desired}
@@ -214,6 +218,8 @@ class OrderManager:
             why = ("" if ticker not in have else "kept")
             if not why:
                 why = ("waiting on a lost order" if ticker in stuck else
+                       "Kalshi rejected it; trying again within a minute"
+                       if now < self.rest_until.get(ticker, 0) else
                        "filled while repricing" if n < 1 else
                        "too close to kickoff" if d.pull_ts - now < 1 else
                        "would fill at once" if top and top.ask is not None and d.price_cents >= top.ask else
@@ -221,8 +227,11 @@ class OrderManager:
             if why:
                 if why != "kept":
                     did["skipped"] += 1
-                    self._event(ticker, "skipped", why)
+                    if self.said.get(ticker) != why:             # not again every few seconds
+                        self._event(ticker, "skipped", why)
+                    self.said[ticker] = why
                 continue
+            self.said.pop(ticker, None)
             if self._create(d, n, min(d.pull_ts, now + config.ORDER_TTL_S)):
                 did["placed"] += 1
                 kept_risk[d.game] = kept_risk.get(d.game, 0) + n * d.loss
@@ -268,12 +277,15 @@ class OrderManager:
                 self._event(d.ticker, "LOST?", f"no clear answer ({e}); waiting to see")
                 return False
             self.con.execute("UPDATE orders SET status='rejected', remaining=0 WHERE client_id=?", (cid,))
+            if not e.crossed:                        # a crossing order gets a new price next time
+                self.rest_until[d.ticker] = self.clock() + REJECT_WAIT_S
             self._event(d.ticker, "rejected", "would fill at once" if e.crossed else str(e))
             return False
         filled, left = _num(r["fill_count"]), _num(r["remaining_count"])
         self.con.execute("UPDATE orders SET order_id=?, filled=?, remaining=?, status=? WHERE client_id=?",
                          (r["order_id"], filled, left, "resting" if left > 0 else "done", cid))
-        self._event(d.ticker, "placed", f"{d.side.upper()} {d.price_cents}c x{n}")
+        self._event(d.ticker, "placed", f"{d.side.upper()} {d.price_cents}c x{n}"
+                    + (f" ({d.note})" if d.note else ""))
         return True
 
     # ------------------------------------------------------------ pull it all

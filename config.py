@@ -116,7 +116,9 @@ ORDER_PREFIX = "kb-"             # client_order_id prefix; we never touch other 
 ORDER_TTL_S = 600                # every order expires by itself after this, or at the
                                  # kickoff pull if sooner: covers a crash or lost connection
 ORDER_RENEW_S = 120              # replace an order this close to its own expiry
-DEMO_LOOP_SECONDS = 60           # the free odds plan can't take a 10s loop
+DEMO_LOOP_SECONDS = 60           # full pricing pass; the free odds plan can't take a 10s loop
+BOOK_SECONDS = 5                 # between passes: re-read Kalshi's books, stay first in line
+LEAD_SLACK_CENTS = 1             # leading by this much more than needed isn't worth a reprice
 MAX_FAILED_PASSES = 3            # failed passes in a row before the bot stops
 MAX_DRAWDOWN = 0.15              # stop if equity falls this far from the run's start
 STOP_FILE = "STOP"               # create this file to pull everything and stop
