@@ -164,8 +164,38 @@ class FanDuelPricingTests(unittest.TestCase):
         self.assertIn("band empty", reason)
 
     def test_draftkings_is_not_the_anchor(self):
-        _, (_, _, reason) = self.run_pass(-150, dk_odds=-120)
+        _, (_, _, reason) = self.run_pass(-150, dk_odds=-140)
         self.assertIn("quote NO 40c", reason)
+
+    def test_no_quote_when_draftkings_strongly_disagrees(self):
+        _, (_, quotable, reason) = self.run_pass(-150, dk_odds=-120)     # 5c apart
+        self.assertEqual(quotable, 0)
+        self.assertIn("books disagree", reason)
+
+    def sharp_pass(self, **sharps):
+        """FanDuel over -150 / under +120, plus the given sharp books, on one corners line."""
+        k = {"KXEPLCORNERS-26NOV19AVLLEE-9": MarketKey("corners", "Leeds vs Aston Villa", 8.5, "2026-11-19",
+                                                       event_id="KXEPLCORNERS-26NOV19AVLLEE")}
+        v = {"v1": MarketKey("corners", "Leeds vs Aston Villa", 8.5, "2026-11-19", event_id="E")}
+        books = {"fanduel": BookQuote("fanduel", -150, 120, ts=self.T0)}
+        books.update({b: BookQuote(b, *odds, ts=self.T0 - age) for b, (*odds, age) in sharps.items()})
+        audit.run_audit_pass(match_markets(k, v, overrides={}), k, {"v1": books}, StratConfig(), self.con,
+                             enforce_window=False, vendor_markets=v, ts=self.T0)
+        return self.con.execute("SELECT fair, quotable, reason FROM band_log").fetchone()
+
+    def test_sharp_books_set_fair_value_when_the_plan_has_them(self):
+        power = lambda *o: BookQuote("x", *o).fair_yes("power")
+        self.assertAlmostEqual(self.sharp_pass(pinnacle=(-120, 105, 0), circa=(-125, 105, 0))[0],
+                               (.5 * power(-120, 105) + .3 * power(-125, 105)) / .8)
+
+    def test_stale_or_one_sided_sharp_falls_back_to_fanduel(self):
+        self.assertAlmostEqual(self.sharp_pass(pinnacle=(-120, 105, 500), circa=(-125, None, 0))[0],
+                               BookQuote("x", -150, 120).fair_yes())
+
+    def test_sharps_that_disagree_are_not_trusted(self):
+        _, quotable, reason = self.sharp_pass(pinnacle=(-120, 105, 0), circa=(-160, 140, 0))
+        self.assertEqual(quotable, 0)
+        self.assertIn("books disagree", reason)
 
     def test_no_or_stale_fanduel_not_priced(self):
         st, row = self.run_pass(fd_odds=None)

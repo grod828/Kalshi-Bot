@@ -122,6 +122,17 @@ def _fanduel_inputs(books: dict[str, BookQuote], now: float, two_sided: bool = F
     return american_to_prob(fd.yes_american) / (1 + config.FD_ASSUMED_JUICE), [fd], ""
 
 
+def _second_opinion(books: dict[str, BookQuote], now: float, two_sided: bool) -> float | None:
+    """How far DraftKings' fair price is from FanDuel's, worked out the same way. None
+    if DraftKings has no fresh price here: then FanDuel stands alone."""
+    dk = books.get("draftkings")
+    if dk is None:
+        return None
+    one, *_ = _fanduel_inputs({"fanduel": dk}, now, two_sided)
+    two, *_ = _fanduel_inputs(books, now, two_sided)
+    return abs(one - two) if one is not None and two is not None else None
+
+
 def _volatility(con: sqlite3.Connection, ticker: str, fair: float, ts: float):
     """Judge the market's regime on its fair-value history. Only CHANGES are
     stored (at a 10s loop most passes repeat the last value): the window starts
@@ -193,6 +204,7 @@ def run_audit_pass(
     filled: dict | None = None,                 # ticker -> contracts we already hold
     risk_used: dict | None = None,              # game_id -> dollars already at risk
     desired: list | None = None,                # filled with quoting.Desired orders
+    odds: dict | None = None,                   # filled: ticker -> (game, fair, odds time)
 ) -> dict:
     """fees_by_ticker: real Kalshi fee schedules (live runs). Tickers without
     one use strat.fees, the worst-case assumption.
@@ -204,6 +216,7 @@ def run_audit_pass(
     fees_by_ticker = fees_by_ticker or {}
     ladder_cache: dict = {}
     field_cache: dict = {}
+    odds_ts: dict[str, float] = {}
     # Field markets: only one outcome's NO can lose, so each outcome may use a
     # share of the whole event budget (see config.FIELD_OUTCOME_BUDGET_FRAC).
     field_budget = strat.event_budget * config.FIELD_OUTCOME_BUDGET_FRAC
@@ -236,7 +249,13 @@ def run_audit_pass(
         if mtype in config.FAIR_FROM_FANDUEL:
             fair, retail, skip = _fanduel_inputs(vendor_quotes.get(m.vendor_id, {}), ts,
                                                  two_sided=mtype in config.FD_TWO_SIDED)
-            spread = None
+            spread = _second_opinion(vendor_quotes.get(m.vendor_id, {}), ts,
+                                     mtype in config.FD_TWO_SIDED)
+            sharps = [q for b, q in vendor_quotes.get(m.vendor_id, {}).items() if b in config.SHARP_BOOKS]
+            sharp = consensus_fair(sharps, max_age_s=config.MAX_QUOTE_AGE_S, now=ts, method=config.DEVIG)
+            if config.SHARP_FIRST and fair is not None and sharp is not None:
+                fair = sharp
+                spread = sharp_spread(sharps, max_age_s=config.MAX_QUOTE_AGE_S, now=ts, method=config.DEVIG)
             if mtype in config.FIELD_TYPES:
                 budget = field_budget
         elif mtype in config.LADDER_TYPES and vendor_markets is not None:
@@ -261,6 +280,13 @@ def run_audit_pass(
         if fair is None or not retail:
             continue
 
+        used = [q.ts for b, q in vendor_quotes.get(m.vendor_id, {}).items()
+                if ts - q.ts <= config.MAX_QUOTE_AGE_S
+                and (b == "fanduel" or b in config.SHARP_BOOKS or mtype not in config.FAIR_FROM_FANDUEL)]
+        odds_ts[m.kalshi_ticker] = min(used, default=0.0)
+        if odds is not None:
+            odds[m.kalshi_ticker] = (game_id(config.SPORT_OF.get(mtype, mtype), kmk.event()), fair,
+                                     odds_ts[m.kalshi_ticker])
         vol = _volatility(con, m.kalshi_ticker, fair, ts)
         st["regimes"][vol.regime] = st["regimes"].get(vol.regime, 0) + 1
         if vol.pull:
@@ -307,7 +333,8 @@ def run_audit_pass(
                     m.kalshi_ticker, q.side, q.price_cents, n, q.price_cents / 100 + q.fee, game,
                     start - config.QUOTE_PULL_MIN_BEFORE_START * 60 if start else 0.0,
                     max_price_cents=q.max_cents,
-                    fees=fees_by_ticker.get(m.kalshi_ticker) or strat.fees))
+                    fees=fees_by_ticker.get(m.kalshi_ticker) or strat.fees,
+                    odds_ts=odds_ts[m.kalshi_ticker]))
 
     for (m, mtype, kmk, ev, fair, q, line_cfg), n in zip(priced, contracts):
         quotable = int(n > 0)

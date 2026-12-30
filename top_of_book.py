@@ -51,11 +51,7 @@ def target(base: list[Desired], filled_at_plan: dict, snap, depths: dict[str, De
     filled since. Returns (orders, how many are first / tied / behind)."""
     out, places = [], {"first": 0, "tied": 0, "behind": 0}
     for d in base:
-        mine: dict[int, float] = {}
-        for o in snap.resting.get(d.ticker, []):
-            if o["side"] == d.side:
-                mine[o["price"]] = mine.get(o["price"], 0) + o["remaining"]
-        price, where = best_price(d, depths.get(d.ticker) or Depth(), mine)
+        price, where = best_price(d, depths.get(d.ticker) or Depth(), snap.own_size(d.ticker, d.side))
         loss = d.loss_at(price)
         held = snap.filled.get(d.ticker, 0)
         n = math.floor(d.risk / loss + 1e-9) - math.ceil(held - filled_at_plan.get(d.ticker, 0))

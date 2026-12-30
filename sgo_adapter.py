@@ -131,7 +131,7 @@ def parse_events(events: list[dict], fetched_at: float | None = None,
 
     for ev in events:
         status = ev.get("status") or {}
-        if status.get("started") or status.get("cancelled") or not status.get("startsAt"):
+        if status.get("started") or status.get("live") or status.get("cancelled") or not status.get("startsAt"):
             continue                                    # pre-game only
         date = kalshi_game_date(status["startsAt"])
         start = dt.datetime.fromisoformat(status["startsAt"].replace("Z", "+00:00")).timestamp()
@@ -146,8 +146,9 @@ def parse_events(events: list[dict], fetched_at: float | None = None,
             side = odd.get("sideID")
             if not mtype or odd.get("periodID") != "game" or odd.get("started"):
                 continue
-            if mtype in ("nfl_first_td", "nfl_attd") and side != "yes":
-                continue                                # FanDuel quotes these yes-only
+            if mtype == "nfl_first_td" and side != "yes":
+                continue                                # priced as a whole field, yes prices only
+            yes_only = mtype == "nfl_attd" and side != "yes"
             ent = odd.get("statEntityID", "")
             if mtype == "corners":
                 if ent != "all":
@@ -160,8 +161,8 @@ def parse_events(events: list[dict], fetched_at: float | None = None,
             ladder = odd.get("betTypeID") == "ou"
             for sgo_book, entry in (odd.get("byBookmaker") or {}).items():
                 book = BOOK_MAP.get(sgo_book, sgo_book)
-                if book not in books:
-                    continue
+                if book not in books or (yes_only and book not in config.SHARP_BOOKS):
+                    continue                            # FanDuel quotes touchdowns yes-only
                 for e in [entry] + list(entry.get("altLines") or []):
                     if not e.get("available", True):
                         continue

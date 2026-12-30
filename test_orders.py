@@ -15,6 +15,7 @@ import run_demo
 import top_of_book
 from audit import game_id, open_db, run_audit_pass
 from book import Depth, from_market
+from guard import Guard, cap_account, fill_limit
 from kalshi_client import ApiError, DemoClient, order_body, sign
 from mapping import MarketKey, match_markets
 from order_manager import OrderManager, Snapshot, ticker_game
@@ -37,6 +38,7 @@ class FakeExchange:
         self.on_cancel = None        # runs just before a cancel is processed
         self.hidden = set()          # order ids that reads can't see yet
         self.positions = []
+        self.groups = {}             # id -> {"limit", "tripped"}
         self.rivals = {}             # ticker -> {"yes": {cents: size}, "no": {...}}, others' bids
 
     def fill(self, oid, n):
@@ -45,6 +47,14 @@ class FakeExchange:
         o["left"] -= n
         if o["left"] <= 0:
             o["status"] = "executed"
+        g = self.groups.get(o.get("order_group_id"))
+        if g:                        # one burst: Kalshi counts a rolling window
+            g["count"] = g.get("count", 0) + n
+            if g["count"] > g["limit"]:
+                g["tripped"] = True
+                for other in self.live():
+                    if other.get("order_group_id") == o["order_group_id"]:
+                        other["status"], other["left"] = "canceled", 0.0
 
     def show(self, o):
         yes = float(o["price"])
@@ -74,6 +84,28 @@ class FakeExchange:
             if f"{method} {path}".startswith(key) and statuses:
                 return statuses.pop(0), {}
         oid = path.split("/")[-1]
+        if path.startswith(kalshi_client.GROUPS):
+            gid = path.split("/")[3]
+            if gid == "create":
+                gid = f"g{len(self.groups) + 1}"
+                self.groups[gid] = {"limit": body["contracts_limit"], "tripped": False}
+                return 201, {"order_group_id": gid, "subaccount": 0}
+            if gid not in self.groups:
+                return 404, {"error": {"code": "not_found"}}
+            if method == "DELETE":
+                del self.groups[gid]
+            elif path.endswith("/reset"):
+                self.groups[gid].update(tripped=False, count=0)
+            elif path.endswith("/limit"):
+                self.groups[gid]["limit"] = body["contracts_limit"]
+            return 200, {"is_auto_cancel_enabled": self.groups.get(gid, {}).get("tripped"), "orders": []}
+        if path == f"{kalshi_client.ORDERS}/batched":
+            rows = []
+            for want_gone in body["orders"]:
+                status, d = self("DELETE", f"{kalshi_client.ORDERS}/{want_gone['order_id']}", {}, None)
+                rows.append(d if status == 200 else {"order_id": want_gone["order_id"], "reduced_by": "0.00",
+                                                     "error": {"code": "not_found"}})
+            return 200, {"orders": rows}
         if path == "/portfolio/balance":
             return 200, {"balance_dollars": str(self.cash), "portfolio_value_dollars": "0"}
         if path == "/portfolio/positions":
@@ -91,6 +123,8 @@ class FakeExchange:
                 return 404, {"error": {"code": "not_found"}}
             return 200, {"order": self.show(self.orders[oid])}
         if method == "POST" and path == kalshi_client.ORDERS:
+            if self.groups.get(body.get("order_group_id"), {}).get("tripped"):
+                return 400, {"error": {"code": "order_group_triggered"}}
             self.n += 1
             o = {**body, "id": f"o{self.n}", "status": "resting", "fill": 0.0, "left": float(body["count"])}
             self.orders[o["id"]] = o
@@ -113,7 +147,7 @@ class FakeExchange:
 
 
 def want(ticker=T1, price=40, n=100, side="no", pull=NOW + 6 * 3600):
-    return Desired(ticker, side, price, n, price / 100, GAME, pull)
+    return Desired(ticker, side, price, n, price / 100, GAME, pull, odds_ts=NOW)
 
 
 class Base(unittest.TestCase):
@@ -185,7 +219,7 @@ class Reconcile(Base):
     def test_reprices_by_cancelling_first(self):
         self.go(want(price=40))
         self.go(want(price=38))
-        writes = [m for m, p in self.ex.log if m in ("POST", "DELETE")]
+        writes = [m for m, p in self.ex.log if m in ("POST", "DELETE") and "group" not in p]
         self.assertEqual(writes, ["POST", "DELETE", "POST"])
         self.assertEqual([o["price"] for o in self.ex.live()], ["0.6200"])
 
@@ -246,7 +280,7 @@ class Reconcile(Base):
     def test_expired_orders_are_logged_once(self):
         self.go(want())
         self.ex.orders["o1"].update(status="canceled", left=0.0)
-        self.now += 60
+        self.now += config.ORDER_TTL_S
         self.go()
         self.go()
         self.assertEqual(sum("expired" in x for x in self.lines), 1)
@@ -274,7 +308,7 @@ class LostReplies(Base):
         self.assertEqual(len(self.ex.orders), 1)
 
     def test_lost_create_that_failed_blocks_then_clears(self):
-        self.ex.fail["POST"] = [504]
+        self.ex.fail["POST /portfolio/events"] = [504]
         self.go(want())
         self.assertEqual(self.go(want())["placed"], 0)              # still unsure
         self.now += 31
@@ -319,7 +353,7 @@ class Loop(Base):
             return run_demo.trade(self.om, plan, passes, 1, sleep=lambda s: None, stop_file=self.stop, **kw)
 
     def test_always_ends_flat(self):
-        self.assertEqual(self.run_loop(lambda s: [want()]), "finished")
+        self.assertEqual(self.run_loop(lambda s: ([want()], {})), "finished")
         self.assertEqual((len(self.ex.orders), self.ex.live()), (1, []))
 
     def test_bad_odds_feed_pulls_orders_then_gives_up(self):
@@ -329,14 +363,14 @@ class Loop(Base):
             calls.append(len(self.ex.live()))
             if len(calls) > 1:
                 raise OSError("odds down")
-            return [want()]
+            return [want()], {}
         self.assertIn("failed passes", self.run_loop(plan, passes=10))
         self.assertEqual(calls, [0, 1, 0, 0])                       # flat after the first failure
 
     def test_stop_file(self):
         def plan(snap):
             open(self.stop, "w").close()
-            return [want()]
+            return [want()], {}
         self.assertIn("STOP", self.run_loop(plan, passes=10))
         self.assertEqual(self.ex.live(), [])
 
@@ -344,20 +378,20 @@ class Loop(Base):
         def plan(snap):
             if self.ex.orders:
                 raise KeyboardInterrupt
-            return [want()]
+            return [want()], {}
         self.assertEqual(self.run_loop(plan), "Ctrl-C")
         self.assertEqual(self.ex.live(), [])
 
     def test_drawdown(self):
         def plan(snap):
             self.ex.cash = 8_400
-            return [want()]
+            return [want()], {}
         self.assertIn("equity fell", self.run_loop(plan))
         self.assertEqual(self.ex.live(), [])
 
     def test_warns_when_orders_cannot_be_pulled(self):
         self.ex.fail["DELETE"] = [500] * 99
-        self.run_loop(lambda s: [want()], passes=1)
+        self.run_loop(lambda s: ([want()], {}), passes=1)
         self.assertIn("WARNING", self.lines[-1])
 
 
@@ -399,6 +433,10 @@ class Practice(unittest.TestCase):
 class TopOfBook(Base):
     """Our normal price is 40c and we can go up to 44c."""
 
+    def setUp(self):
+        super().setUp()
+        self.guard = Guard(2_000, lambda: self.now)
+
     def desired(self, n=500, lo=40, hi=44):
         return dataclasses.replace(want(price=lo, n=n), max_price_cents=hi)
 
@@ -406,7 +444,7 @@ class TopOfBook(Base):
         if no:
             self.ex.rivals[T1] = {"no": {int(k[1:]): v for k, v in no.items() if k[0] == "n"},
                                   "yes": {int(k[1:]): v for k, v in no.items() if k[0] == "y"}}
-        _, did, places = run_demo.step(self.om, [d or self.desired()], {}, None)
+        _, did, places = run_demo.step(self.om, self.guard, [d or self.desired()], {}, None)
         price = [100 - round(float(o["price"]) * 100) for o in self.ex.live()]
         return (price[0] if len(price) == 1 else price), next(k for k, v in places.items() if v), did
 
@@ -470,21 +508,22 @@ class TopOfBook(Base):
         self.assertEqual(top_of_book.best_price(self.desired(), depth, {}), (42, "first"))
 
     def test_rejected_market_is_left_alone_for_a_minute(self):
-        self.ex.fail["POST"] = [400] * 5
+        self.ex.fail["POST /portfolio/events"] = [400] * 5
         for _ in range(4):
             self.tick()
-        self.assertEqual(sum(m == "POST" for m, _ in self.ex.log), 1)
+        posts = lambda: sum(r == ("POST", kalshi_client.ORDERS) for r in self.ex.log)
+        self.assertEqual(posts(), 1)
         self.assertLessEqual(len(self.lines), 2)
         self.now += 61
         self.tick()
-        self.assertEqual(sum(m == "POST" for m, _ in self.ex.log), 2)
+        self.assertEqual(posts(), 2)
 
     def test_books_are_checked_between_pricing_passes(self):
         plans = []
 
         def plan(snap):
             plans.append(1)
-            return [self.desired()]
+            return [self.desired()], {}
 
         def sleep(s):                                               # a rival shows up mid-wait
             self.ex.rivals[T1] = {"no": {41: 10}}
@@ -493,6 +532,211 @@ class TopOfBook(Base):
         self.assertEqual((prices, len(plans)), ([40, 42], 2))
         self.assertGreaterEqual(sum(p == "/markets/orderbooks" for _, p in self.ex.log), 12)
         self.assertEqual(self.ex.live(), [])
+
+
+class News(Base):
+    """What pauses a game, and what brings it back. Resting: 40c x100 on two lines."""
+
+    def setUp(self):
+        super().setUp()
+        self.guard = Guard(2_000, lambda: self.now, self.om._event)
+        self.base = [want(T1), want(T2)]
+        self.quiet()
+
+    def quiet(self, no=39, yes=59, size=500):
+        for t in (T1, T2):
+            self.ex.rivals[t] = {"no": {no: size}, "yes": {yes: size}}
+
+    def tick(self, dt=2):
+        self.now += dt
+        run_demo.step(self.om, self.guard, self.base, {}, None)
+        return len(self.ex.live())
+
+    def fresh(self, *tickers):
+        self.base = [dataclasses.replace(d, odds_ts=self.now) if not tickers or d.ticker in tickers else d
+                     for d in self.base]
+
+    def test_quiet_market_stays_quoted(self):
+        for _ in range(20):
+            self.assertEqual(self.tick(), 2)
+        self.assertEqual(len(self.ex.orders), 2)
+
+    def test_price_jump_pulls_the_whole_game_at_once(self):
+        self.tick()
+        self.ex.rivals[T1] = {"no": {33: 500}, "yes": {65: 500}}
+        self.assertEqual(self.tick(), 0)
+        self.assertEqual(sum(p.endswith("/batched") for _, p in self.ex.log), 1)
+        self.assertTrue(any("PAUSED" in s and "Kalshi moved" in s for s in self.lines))
+
+    def test_comes_back_only_on_odds_confirmed_after_the_alarm(self):
+        self.tick()
+        self.ex.rivals[T1] = {"no": {33: 500}, "yes": {65: 500}}
+        self.tick()
+        self.quiet()
+        self.now += 5
+        self.fresh()
+        self.assertEqual(self.tick(), 0)                            # fresh odds, but too soon
+        self.base = [dataclasses.replace(d, odds_ts=self.now - 7) for d in self.base]
+        self.assertEqual(self.tick(70), 0)                          # waited, but odds predate it
+        self.fresh()
+        self.assertEqual(self.tick(), 2)
+
+    def test_slow_drift_is_not_news(self):
+        for i in range(6):
+            self.quiet(no=39 + i, yes=59 - i)                       # 1c every ~3 minutes
+            self.base = [dataclasses.replace(d, odds_ts=self.now + 170) for d in self.base]
+            self.assertEqual(self.tick(170), 2)
+
+    def test_bids_disappearing_is_news(self):
+        self.tick()
+        self.ex.rivals[T2] = {"no": {39: 500}, "yes": {}}
+        self.assertEqual(self.tick(), 0)
+
+    def test_tiny_orders_cannot_scare_us_off(self):
+        self.tick()
+        self.ex.rivals[T1]["yes"][59 - 0] = 500
+        self.ex.rivals[T1]["no"][25] = 3
+        self.ex.rivals[T1]["yes"][50] = 3
+        self.assertEqual(self.tick(), 2)
+
+    def test_empty_books_are_quoted_without_alarms(self):
+        self.ex.rivals = {}
+        for _ in range(5):
+            self.assertEqual(self.tick(), 2)
+
+    def test_our_own_orders_never_set_it_off(self):
+        self.base = [want(T1, n=600), want(T2)]
+        self.ex.rivals[T1] = {"no": {36: 500}, "yes": {58: 500}}
+        self.assertEqual(self.tick(), 2)
+        self.base = [want(T2)]                                      # ours leaves; the book may lag
+        self.assertEqual(self.tick(), 1)
+        self.assertFalse(self.guard.paused)
+
+    def test_old_odds_are_pulled_between_passes(self):
+        self.tick()
+        self.assertEqual(self.tick(80), 2)
+        self.assertEqual(self.tick(10), 0)
+        self.assertFalse(self.guard.paused)
+
+    def test_other_games_keep_trading(self):
+        other = "KXEPLCORNERS-26DEC26MCICHE-9"
+        self.base.append(dataclasses.replace(want(other), game=ticker_game(other)))
+        self.tick()
+        self.ex.rivals[T1] = {"no": {33: 500}, "yes": {65: 500}}
+        self.assertEqual(self.tick(), 1)
+        self.assertEqual(self.ex.live()[0]["ticker"], other)
+
+    def test_fanduel_moves_and_takedowns(self):
+        lines = {f"T{i}": (GAME, .5, NOW) for i in range(4)}
+        for new, hit in (({**lines, "T1": (GAME, .52, NOW)}, False), ({**lines, "T1": (GAME, .53, NOW)}, True),
+                         ({"T0": lines["T0"], "T1": lines["T1"]}, True), ({}, True), (dict(lines), False)):
+            g = Guard(2_000, lambda: NOW)
+            g.watch_odds(lines, [])
+            g.watch_odds(new, self.base)
+            self.assertEqual(bool(g.paused), hit, new)
+        g.watch_odds({}, [])                                        # not quoting it: no alarm
+        self.assertFalse(g.paused)
+
+    def test_fills_on_three_lines_pause_the_game(self):
+        t3 = T1[:-1] + "11"
+        self.base = [want(t, n=100) for t in (T1, T2, t3)]
+        self.tick()
+        self.ex.fill("o1", 10)
+        self.ex.fill("o2", 10)
+        self.assertEqual(self.tick(), 3)
+        self.ex.fill("o3", 10)
+        self.assertEqual(self.tick(), 0)
+
+    def test_positions_from_an_earlier_run_are_not_a_burst(self):
+        self.ex.positions = [{"ticker": T1, "position_fp": "-4000", "market_exposure_dollars": "1600",
+                              "fees_paid_dollars": "0"}]
+        self.assertEqual(self.tick(), 1)                            # $400 of room left: one line... and
+        self.assertFalse(self.guard.paused)
+
+    def test_kalshis_own_fill_limit(self):
+        self.base = [want(T1, n=100), want(T2, n=100)]
+        self.tick()
+        self.assertEqual(self.ex.groups["g1"]["limit"], 100)
+        self.ex.fill("o1", 60)
+        self.ex.fill("o2", 50)                                      # 110 in a burst: Kalshi pulls the rest
+        self.assertEqual(self.ex.live(), [])
+        self.assertEqual(self.tick(), 0)
+        self.assertTrue(any("PAUSED" in s and "Kalshi pulled" in s for s in self.lines))
+        self.now += 70
+        self.fresh()
+        self.assertEqual(self.tick(), 2)                            # group reset, quoting again
+        self.assertFalse(self.ex.groups["g1"]["tripped"])
+
+    def test_fill_limit_missing_means_no_order(self):
+        self.ex.fail["POST /portfolio/order_groups"] = [400] * 9
+        for _ in range(5):
+            self.assertEqual(self.tick(), 0)
+        self.assertEqual(sum("order_groups" in p for _, p in self.ex.log), 1)     # not every 2 seconds
+        self.assertEqual(self.tick(60), 0)
+
+    def test_group_lost_on_the_exchange_is_replaced(self):
+        self.tick()
+        self.ex.groups.clear()
+        self.ex.fail["POST /portfolio/events"] = [400]
+        self.base = [want(T1, price=38), want(T2)]
+        self.tick()
+        self.assertEqual(self.tick(61), 2)
+
+    def test_batch_cancel_failure_falls_back_to_one_by_one(self):
+        self.tick()
+        self.ex.fail[f"DELETE {kalshi_client.ORDERS}/batched"] = [500] * 9
+        self.ex.rivals[T1] = {"no": {33: 500}, "yes": {65: 500}}
+        self.assertEqual(self.tick(), 0)
+
+    def test_fill_during_the_pull_is_counted(self):
+        self.tick()
+        self.ex.on_cancel = lambda oid: oid == "o1" and self.ex.fill("o1", 30)
+        self.ex.rivals[T1] = {"no": {33: 500}, "yes": {65: 500}}
+        self.assertEqual(self.tick(), 0)
+        self.assertEqual(self.om.sync().filled, {self.ex.orders["o1"]["ticker"]: 30})
+
+
+class AccountLimits(Base):
+    def test_total_across_games_is_capped(self):
+        orders = [dataclasses.replace(want(f"{T1[:-1]}{i}", n=1000), game=f"g{i}") for i in range(5)]
+        out = cap_account(orders, held=100, cap=1_000)
+        self.assertEqual([d.contracts for d in out], [1000, 1000, 250])
+        self.assertLessEqual(sum(d.risk for d in out), 900)
+        self.assertEqual(cap_account(orders, 1_000, 1_000), [])
+
+    def test_order_manager_checks_it_again(self):
+        self.om.account_cap = 50
+        self.assertEqual(self.go(want(T1), want(T2))["placed"], 1)
+
+    def test_loop_keeps_the_reserve_back_and_does_not_churn(self):
+        self.ex.cash = 100
+        made = [dataclasses.replace(want(t, n=150), odds_ts=NOW) for t in (T1, T2)]
+        run_demo.trade(self.om, lambda s: (made, {}), 3, 10, sleep=lambda s: None, stop_file="/nonexistent/STOP")
+        sent = [float(o["count"]) for o in self.ex.orders.values()]
+        self.assertEqual(sent, [150, 50])                           # $60 + $20 = 80% of $100
+
+    def test_daily_loss_survives_a_restart(self):
+        with tempfile.TemporaryDirectory() as d:
+            db = os.path.join(d, "x.sqlite")
+            a = self.manager(db)
+            self.assertEqual(a.day_start(1_000), 1_000)
+            self.ex.cash = 840
+            b = self.manager(db)
+            why = run_demo.trade(b, lambda s: ([want()], {}), 1, 1, sleep=lambda s: None,
+                                 stop_file="/nonexistent/STOP")
+            self.assertIn("daily limit", why)
+            self.assertEqual(self.ex.orders, {})
+            self.now += 86_400
+            self.assertEqual(b.day_start(840), 840)
+
+    def test_fill_limit_never_below_one_order(self):
+        self.assertEqual(fill_limit([want(n=100)], 2_000), 100)
+        self.assertEqual(fill_limit([want(n=400)] * 4, 2_000), 800)
+        self.assertEqual(fill_limit([want(n=1000)] * 4, 2_000), 1250)     # $500 at 40c
+
+    def test_groups_are_removed_at_the_end(self):
+        run_demo.trade(self.om, lambda s: ([want()], {}), 1, 1, sleep=lambda s: None, stop_file="/nonexistent/STOP")
+        self.assertEqual(self.ex.groups, {})
 
 
 class PricingPass(unittest.TestCase):
