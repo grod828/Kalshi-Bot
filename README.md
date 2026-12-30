@@ -392,7 +392,8 @@ What sellers of the over kept in the last hour before kickoff, against the last 
 | La Liga corners | 40 | +0.38¢ | +0.06 to +0.69 |
 | Premier League corners | 40 | +0.02¢ | -0.31 to +0.42 |
 
-The price bands are for 1+ goal, and were looked at after the fact. So the money goes to longshots first (`GOAL_EDGE`), but
+The price bands are for 1+ goal, and were looked at after the fact, but La Liga
+agrees: +0.50¢ under 15¢ over 26 games (+0.17 to +0.79). So the money goes to longshots first (`GOAL_EDGE`), but
 each one ties up 85 to 98¢ to earn about half a cent, and one that scores loses all of it.
 
 **Holding more costs more.** Each contract held on a player (or a corners game) raises the edge
