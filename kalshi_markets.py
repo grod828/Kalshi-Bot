@@ -37,6 +37,7 @@ import urllib.request
 
 import book
 import config
+import tape
 from fees import WORST_CASE, FeeSchedule, schedule_from_api
 from mapping import MarketKey
 
@@ -138,22 +139,40 @@ def _event_to_keys(market_type: str, event: dict) -> dict[str, MarketKey]:
 
 
 # ---------------------------------------------------------------- HTTP
+FAILED = None                    # webhooks.Watcher.api_failed, while a run wants to hear about it
+
+
+def _missed(url: str, e: Exception) -> None:
+    code, kind = getattr(e, "code", 0), tape.source(url)[0]
+    # Kalshi turning away one trade lookup is normal; turning away listings or odds isn't
+    if FAILED and (code in (401, 403) or code == 429 and kind in ("odds", "list")):
+        FAILED("The odds feed" if kind == "odds" else "Kalshi", code)
+    if tape.CURRENT and getattr(e, "code", 0) != 400:            # 400: a book our plan lacks, asked again without
+        tape.CURRENT.failed(url, e)
+
+
 def _get(url: str, retries: int = 4, timeout: float = 30,
          headers: dict | None = None) -> dict:
     """GET JSON; back off on 429/5xx (Kalshi rate-limits bursts of reads).
     Shared by the odds vendor adapter, which passes its API-key header."""
+    began = time.monotonic()
     for attempt in range(retries + 1):
         try:
             req = urllib.request.Request(url, headers={"Accept": "application/json",
                                                        **(headers or {})})
             with urllib.request.urlopen(req, timeout=timeout) as r:
-                return json.load(r)
+                reply = json.load(r)
+            if tape.CURRENT:
+                tape.CURRENT.heard(url, reply, time.monotonic() - began)
+            return reply
         except urllib.error.HTTPError as e:
             if e.code not in (429, 500, 502, 503, 504) or attempt == retries:
+                _missed(url, e)
                 raise
             wait = float(e.headers.get("Retry-After") or 2 ** attempt)
-        except urllib.error.URLError:
+        except urllib.error.URLError as e:
             if attempt == retries:
+                _missed(url, e)
                 raise
             wait = 2 ** attempt
         time.sleep(wait)

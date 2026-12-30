@@ -173,6 +173,7 @@ class Desired:
     volume: float = 0.0  # contracts this market has traded so far
     min_edge: float = 0.0       # least edge after fees; only read when weight > 0
     hold_price_cents: int = 0   # an order already in line may stay up to here
+    enough: float = math.inf    # contracts we can hope to have filled: more isn't worth our place in line
     odds_ts: float = 0.0 # when the odds behind it were last confirmed; 0: unknown, too old
 
     def loss_at(self, cents: int) -> float:

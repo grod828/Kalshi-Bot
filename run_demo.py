@@ -10,8 +10,8 @@
                                           for goalscorers and corners
   python run_demo.py --paper --soccer --kalshi-only     no sportsbook odds needed: priced
                                           from Kalshi's own middle price
-  python run_demo.py --paper --universal  every sport and market in config.yaml; narrow it
-                                          with --leagues NFL,NBA
+  python run_demo.py --universal          paper trading on every sport and market in
+                                          config.yaml; narrow it with --leagues NFL,NBA
   python run_demo.py --report             what paper trading has made so far
 
   --min-edge C      least edge after fees, in cents (default 0.25 on anytime touchdowns, 1 elsewhere)
@@ -48,9 +48,12 @@ except ImportError:                                  # Windows has no fcntl
 import alerts
 import config
 import kalshi_client
+import kalshi_markets
 import paper
 import recorder
 import stream
+import tape
+import webhooks
 from audit import open_db, run_audit_pass
 from book import depth_from_api
 from guard import Guard, cap_account
@@ -60,6 +63,10 @@ from order_manager import OrderManager, Snapshot, ticker_game
 from quoting import Config as StratConfig
 import top_of_book
 from vendor_adapter import get_vendor_adapter
+
+
+# the choices replay.py needs to run a recorded session the same way
+RUN_ARGS = ("nfl", "soccer", "kalshi_only", "universal", "leagues", "interval", "open_hours", "max", "min_edge")
 
 
 class Stop(Exception):
@@ -149,6 +156,12 @@ def which_books(base: list, snap: Snapshot, looked: dict[str, float]) -> list[st
     return ours + rest[:room if room >= 25 else room + 100]
 
 
+def dropped(om: OrderManager, before: list, after: list, code: str) -> list:
+    left = {d.ticker for d in after}
+    om.why.update({d.ticker: code for d in before if d.ticker not in left})
+    return after
+
+
 def step(om: OrderManager, guard: Guard, base: list, filled_at_plan: dict,
          max_contracts: int | None = None, looked: dict[str, float] | None = None):
     """One quick check: read fills and order books, pull any game that looks like news
@@ -161,31 +174,37 @@ def step(om: OrderManager, guard: Guard, base: list, filled_at_plan: dict,
     if looked is not None:
         looked.update(dict.fromkeys(ask, om.clock()))
     for game, why in om.pulled_by_kalshi.items():
-        guard.pause(game, why)
+        guard.pause(game, why, code="KALSHI_PULLED")
     om.pulled_by_kalshi.clear()
     guard.watch_fills(snap, ticker_game)
     guard.watch_books(base, depths, snap)
-    if om.pull(guard.games() | set(om.halted), snap):
+    if om.pull(guard.alarms() | set(om.halted), snap, guard.code | om.codes):
         snap = om.sync()                             # it may have filled on the way out
         guard.watch_fills(snap, ticker_game)
     ok, back = guard.allowed(base)
     for game in back:
         om.reset_group(game)
+    may = {d.ticker for d in ok}
+    om.why = om.unpriced | {d.ticker: guard.reason(d) for d in base if d.ticker not in may}
     if looked is not None:
         ok = [d for d in ok if d.ticker in depths]
-    want, places = top_of_book.target(ok, filled_at_plan, snap, depths, max_contracts, om.budget)
-    if om.check:
-        want = om.check(want)                        # no line priced against its neighbours
-    want = cap_account(want, sum(snap.risk.values()), om.account_cap)
+    if config.MIN_LIFE_S:                            # it would be pulled again before it could reach the front
+        oldest = om.clock() - config.MAX_QUOTE_AGE_S + config.MIN_LIFE_S
+        ok = dropped(om, ok, [d for d in ok if d.ticker in snap.resting or d.odds_ts >= oldest], "STALE_FEED")
+    want, places = top_of_book.target(ok, filled_at_plan, snap, depths, max_contracts, om.budget, om.shares, om.why)
+    if om.check:                                     # no line priced against its neighbours
+        want = dropped(om, want, om.check(want), "LADDER_ORDER")
+    want = dropped(om, want, cap_account(want, snap.in_use, om.account_cap), "ACCOUNT_LIMIT")
     return snap, om.reconcile(want, snap, depths), places
 
 
 def trade(om: OrderManager, make_plan, passes: int | None, interval: float,
-          sleep=time.sleep, stop_file: str = "", max_contracts: int | None = None, live=None, phone=None) -> str:
+          sleep=time.sleep, stop_file: str = "", max_contracts: int | None = None, live=None, phone=None, watcher=None) -> str:
     """A pricing pass every `interval` seconds, and a quick check (step) every
     config.BOOK_SECONDS in between, or with live order books (a stream.BookStream) as soon
     as something moves. Always ends by cancelling our orders.
-    make_plan(snap) -> (orders, odds), see plan(). phone: alerts.Alerts."""
+    make_plan(snap) -> (orders, odds), see plan(). phone: alerts.Alerts.
+    watcher: webhooks.Watcher."""
     stop_file = stop_file or config.STOP_FILE
     cfg = StratConfig()
     guard = Guard(om.budget, om.clock, om._event)
@@ -203,13 +222,15 @@ def trade(om: OrderManager, make_plan, passes: int | None, interval: float,
                 if equity < start_equity * (1 - config.MAX_DAILY_LOSS):
                     raise Stop(f"equity fell from ${start_equity:,.2f} to ${equity:,.2f} today; "
                                f"the daily limit is {config.MAX_DAILY_LOSS:.0%}")
-                om.account_cap = min(cfg.bankroll, equity) * (1 - cfg.reserve_frac)
+                om.account_cap = min(min(cfg.bankroll, equity) * (1 - cfg.reserve_frac), om.max_deployed)
                 snap = om.sync()
                 filled_at_plan = snap.filled
                 last, (base, odds) = base, make_plan(snap)
                 guard.watch_odds(odds, last)
                 snap, did, places = step(om, guard, base, filled_at_plan, max_contracts)
                 phone.alive()
+                if watcher:
+                    watcher.look(guard)
                 om.log(f"pass {n}: equity ${equity:,.2f}, " + ", ".join(f"{v} {k}" for k, v in did.items()))
                 if base:
                     om.log("        " + in_line(places)
@@ -217,7 +238,7 @@ def trade(om: OrderManager, make_plan, passes: int | None, interval: float,
                 if snap.filled:
                     om.log(f"        holding {sum(snap.filled.values()):g} contracts on {len(snap.filled)} "
                            f"lines; most at risk in one game ${max(snap.risk.values(), default=0):,.2f}, "
-                           f"${sum(snap.risk.values()):,.2f} in all (limit ${om.account_cap:,.2f})")
+                           f"${snap.in_use:,.2f} in all (limit ${om.account_cap:,.2f})")
                 if passes is None or n < passes:
                     due = started + interval                     # slow checks don't delay fresh odds
                     checked = om.clock()
@@ -239,7 +260,7 @@ def trade(om: OrderManager, make_plan, passes: int | None, interval: float,
             except Exception as e:                   # odds or exchange trouble: go flat, retry
                 failed += 1
                 om.log(f"pass {n} failed ({type(e).__name__}: {e}); pulling all orders")
-                om.cancel_all(sleep=sleep)
+                om.cancel_all(sleep=sleep, reason="PASS_FAILED")
                 if failed >= config.MAX_FAILED_PASSES:
                     raise Stop(f"{failed} failed passes in a row")
                 sleep(min(interval, 10))
@@ -256,6 +277,8 @@ def trade(om: OrderManager, make_plan, passes: int | None, interval: float,
                f"WARNING: {left} may still be resting. They expire within "
                f"{config.ORDER_TTL_S // 60} minutes; check https://demo.kalshi.co")
         phone.stopped(why, wanted, left)
+        if watcher:
+            watcher.stopped(why, wanted, left)
     return why
 
 
@@ -298,46 +321,117 @@ def market_rules(a) -> str:
     return f"{config.VENDOR}, corners, {config.TOP_MIN_EDGE * 100:g}c floor, sized by edge"
 
 
-def run_paper(vendor, con, a) -> None:
-    """The same loop on Kalshi's real market data, filling from its real trades."""
-    lock = only_copy("paper " + os.getcwd())         # noqa: F841  held until we exit
-    ledger, cfg = paper.Ledger(), StratConfig()
-    ex = paper.PaperExchange(ledger, cfg.bankroll, rules(a))
-    om = OrderManager(kalshi_client.DemoClient("paper", "", transport=ex), "paper_orders.sqlite",
-                      budget=cfg.event_budget)
-
-    if config.RECORD_FILE != "off":
-        ex.recorder = recorder.Recorder()
+def paper_parts(vendor, con, a, ledger, orders_db: str, clock=time.time, sleep=time.sleep, log=print, **ex_args):
+    """Everything a paper run is made of: (exchange, order manager, make_plan). replay.py builds
+    the same parts around a recorded session and its clock."""
+    cfg = StratConfig()
+    ex = paper.PaperExchange(ledger, cfg.bankroll, rules(a), clock=clock, **ex_args)
+    om = OrderManager(kalshi_client.DemoClient("paper", "", transport=ex, sleep=sleep), orders_db, clock=clock,
+                      budget=cfg.event_budget, log=log)
     quit_on = paper.given_up(ledger, rules(a))
     for s, why in quit_on.items():
-        print(f"Not trading {s} any more: {why} (config.QUIT_GAMES)")
-
+        log(f"Not trading {s} any more: {why} (config.QUIT_GAMES)")
     if a.universal:
-        om.check = vendor.hold_together
+        money = vendor.cfg["capital"]
+        om.check, om.book_risk = vendor.hold_together, vendor.book_risk
+        om.budget, om.max_deployed = money["max_event_worst_case_loss"], money["max_total_capital_deployed"]
 
     def make_plan(snap):
         if a.universal:
             base, odds = vendor.plan(keep=ex.recorder)
-            om.halted = vendor.halted
-            print("        " + vendor.summary())
+            om.halted, om.codes, om.unpriced, om.shares = vendor.halted, vendor.codes, vendor.why, vendor.shares
+            om.record_states(vendor.changes)
+            vendor.changes.clear()
+            log("        " + vendor.summary())
         else:
             base, odds = plan(vendor, snap, con, env="prod", keep=ex.recorder)
         base = [d for d in base if d.ticker.split("-")[0] not in quit_on]
-        ex.note(base, odds)
+        ex.note(base, odds, vendor.tags if a.universal else None)
         return base, odds
+    return ex, om, make_plan
+
+
+def start_tape(vendor, a) -> None:
+    """Record the session, unless it's switched off or its odds are made up."""
+    cfg = vendor.cfg if a.universal else {}
+    if config.TAPE_DIR == "off" or a.practice or cfg and not cfg["execution"]["record"]:
+        return
+    name = "universal" if a.universal else "nfl" if a.nfl else "soccer" if a.soccer else "corners"
+    saved = tape.start(config.TAPE_DIR, name, {
+        "args": {k: v for k, v in vars(a).items() if k in RUN_ARGS}, "config": cfg, "vendor": config.VENDOR,
+        "settings": settings_code(a.max)})
+    print(f"Recording this session to {saved.path}. Run it again later with: python replay.py {saved.path}")
+
+
+def run_paper(vendor, con, a) -> None:
+    """The same loop on Kalshi's real market data, filling from its real trades."""
+    lock = only_copy("paper " + os.getcwd())         # noqa: F841  held until we exit
+    ledger, cfg = paper.Ledger(), StratConfig()
+    ex, om, make_plan = paper_parts(vendor, con, a, ledger, "paper_orders.sqlite")
+    if config.RECORD_FILE != "off":
+        ex.recorder = recorder.Recorder()
+    start_tape(vendor, a)
+    watcher = webhooks.Watcher(webhooks.Webhooks(), om, ledger)
+    kalshi_markets.FAILED = watcher.api_failed
     print(f"PAPER TRADING: real prices, a pretend ${cfg.bankroll:,.0f}. Nothing is sent to Kalshi. "
           f"Ctrl-C or a {config.STOP_FILE} file stops it.")
     ex.stream = stream.connect("prod", config.KALSHI_READ_KEY_ID, config.KALSHI_READ_KEY_PATH)
     signal.signal(signal.SIGTERM, terminate)
-    trade(om, make_plan, a.passes, a.interval, max_contracts=a.max, live=ex.stream, phone=phone_alerts())
+    trade(om, make_plan, a.passes, a.interval, max_contracts=a.max, live=ex.stream, phone=phone_alerts(),
+          watcher=watcher)
     print("Reading the last real trades (up to a minute; Ctrl-C to skip)...")
     try:
         complete = ex.finish()
+        if tape.CURRENT:
+            tape.CURRENT.last_volumes(_get, BASES["prod"])
     except KeyboardInterrupt:
         complete = False
+    except OSError:                                  # only the volumes can raise it: a first replay asks again
+        pass
+    tape.stop()
     if not complete:
         print("Couldn't read the last few trades, so a fill or two may be missing.")
-    print("\n" + paper.report(ledger))
+    print("\n" + paper.report(ledger) + "\n\nWhere the fills came from and how they aged: python markout.py")
+
+
+def choose(a, cfg: dict | None = None):
+    """The odds source these options ask for, with config set up to match. cfg: config.yaml's
+    settings, if not the file's."""
+    if a.min_edge is not None:
+        config.TOP_MIN_EDGE = config.BLEND_MIN_EDGE = a.min_edge / 100
+    if a.open_hours:
+        config.QUOTE_OPEN_HOURS_BEFORE_START = a.open_hours
+    config.VENDOR_HOURS_AHEAD = config.QUOTE_OPEN_HOURS_BEFORE_START
+    if a.nfl:
+        config.KALSHI_SERIES = {t: config.ALL_SERIES[t] for t in config.NFL_TYPES}
+    elif a.soccer:
+        config.KALSHI_SERIES = {t: config.ALL_SERIES[t] for t in config.SOCCER_TYPES}
+    if a.universal:
+        import settings
+        import universal
+        cfg = cfg or settings.load()
+        a.settings_code = hashlib.sha256(json.dumps(cfg, sort_keys=True).encode()).hexdigest()[:6]
+        if a.open_hours:
+            cfg["safety"]["open_hours"] = a.open_hours
+        vendor = universal.Universal(cfg, a.leagues, clock=time.time)    # named here so replay.py's clock is used
+    elif a.practice:
+        import practice
+        vendor = practice.PracticeOdds(nfl=a.nfl)
+        if a.nfl:
+            config.KALSHI_SERIES = practice.NFL_SERIES
+            config.FD_JUICE = {"nfl_attd": practice.NFL_JUICE}
+            config.KALSHI_WEIGHT = {}                # made-up odds: nothing to mix
+        print("PRACTICE ODDS: made up from Kalshi's own prices. Results say nothing about profit.")
+    elif a.kalshi_only:
+        import kalshi_only
+        vendor = kalshi_only.KalshiOnly()
+        config.KALSHI_WEIGHT = dict.fromkeys(config.SOCCER_TYPES, 1.0)
+        print("KALSHI PRICES ONLY: no sportsbook to check them against.")
+    elif config.VENDOR == "mock":
+        raise SystemExit("Choose odds: --practice, or set ODDS_VENDOR=sportsgameodds")
+    else:
+        vendor = get_vendor_adapter(config.VENDOR)
+    return vendor
 
 
 def main() -> None:
@@ -362,16 +456,15 @@ def main() -> None:
                     help=f"least edge after fees (default {config.BLEND_MIN_EDGE * 100:g} on anytime "
                          f"touchdowns, {config.TOP_MIN_EDGE * 100:g} elsewhere)")
     a = ap.parse_args()
-    if a.min_edge is not None:
-        config.TOP_MIN_EDGE = config.BLEND_MIN_EDGE = a.min_edge / 100
     if a.dry and a.paper:
         ap.error("--dry shows the plan once, --paper keeps trading: choose one")
     if a.nfl and a.soccer:
         ap.error("--nfl and --soccer are separate runs: choose one")
     if a.kalshi_only and not (a.soccer and (a.paper or a.dry)) or a.kalshi_only and a.practice:
         ap.error("--kalshi-only goes with --paper --soccer")
-    if a.universal and (not a.paper or a.practice or a.nfl or a.soccer or a.kalshi_only):
+    if a.universal and (a.dry or a.practice or a.nfl or a.soccer or a.kalshi_only):
         ap.error("--universal goes with --paper alone (add --leagues to narrow it)")
+    a.paper = a.paper or a.universal                 # config.yaml's execution.mode: only shadow exists
     if a.leagues and not a.universal:
         ap.error("--leagues goes with --universal")
     if a.soccer and a.practice:
@@ -384,38 +477,7 @@ def main() -> None:
             print(f"Couldn't look up new results ({e}); showing what's saved.")
         print(paper.report(ledger))
         return
-    if a.open_hours:
-        config.QUOTE_OPEN_HOURS_BEFORE_START = a.open_hours
-    config.VENDOR_HOURS_AHEAD = config.QUOTE_OPEN_HOURS_BEFORE_START
-    if a.nfl:
-        config.KALSHI_SERIES = {t: config.ALL_SERIES[t] for t in config.NFL_TYPES}
-    elif a.soccer:
-        config.KALSHI_SERIES = {t: config.ALL_SERIES[t] for t in config.SOCCER_TYPES}
-    if a.universal:
-        import settings
-        import universal
-        cfg = settings.load()
-        a.settings_code = hashlib.sha256(json.dumps(cfg, sort_keys=True).encode()).hexdigest()[:6]
-        if a.open_hours:
-            cfg["safety"]["open_hours"] = a.open_hours
-        vendor = universal.Universal(cfg, a.leagues)
-    elif a.practice:
-        import practice
-        vendor = practice.PracticeOdds(nfl=a.nfl)
-        if a.nfl:
-            config.KALSHI_SERIES = practice.NFL_SERIES
-            config.FD_JUICE = {"nfl_attd": practice.NFL_JUICE}
-            config.KALSHI_WEIGHT = {}                # made-up odds: nothing to mix
-        print("PRACTICE ODDS: made up from Kalshi's own prices. Results say nothing about profit.")
-    elif a.kalshi_only:
-        import kalshi_only
-        vendor = kalshi_only.KalshiOnly()
-        config.KALSHI_WEIGHT = dict.fromkeys(config.SOCCER_TYPES, 1.0)
-        print("KALSHI PRICES ONLY: no sportsbook to check them against.")
-    elif config.VENDOR == "mock":
-        raise SystemExit("Choose odds: --practice, or set ODDS_VENDOR=sportsgameodds")
-    else:
-        vendor = get_vendor_adapter(config.VENDOR)
+    vendor = choose(a)
     con = open_db("paper_audit.sqlite" if a.paper else "demo_audit.sqlite")
 
     if a.dry:
@@ -448,7 +510,7 @@ def main() -> None:
     client.stream = stream.connect("demo", config.KALSHI_DEMO_KEY_ID, config.KALSHI_DEMO_KEY_PATH)
     signal.signal(signal.SIGTERM, terminate)
     trade(om, lambda snap: plan(vendor, snap, con), a.passes, a.interval, max_contracts=a.max,
-          live=client.stream, phone=phone_alerts())
+          live=client.stream, phone=phone_alerts(), watcher=webhooks.Watcher(webhooks.Webhooks(), om))
 
 
 if __name__ == "__main__":

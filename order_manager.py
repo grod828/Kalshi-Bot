@@ -46,7 +46,8 @@ CREATE TABLE IF NOT EXISTS orders (
 );
 CREATE TABLE IF NOT EXISTS order_groups (game TEXT PRIMARY KEY, group_id TEXT, max_fill INT);
 CREATE TABLE IF NOT EXISTS day_start (day TEXT PRIMARY KEY, equity REAL);
-CREATE TABLE IF NOT EXISTS order_events (ts REAL, ticker TEXT, what TEXT, detail TEXT);
+CREATE TABLE IF NOT EXISTS order_events (ts REAL, ticker TEXT, what TEXT, detail TEXT, reason TEXT);
+CREATE TABLE IF NOT EXISTS states (ts REAL, game TEXT, was TEXT, state TEXT, why TEXT);
 """
 UNKNOWN_WAIT_S = 30          # how long to wait for a missing order to show up before ruling it out
 
@@ -77,6 +78,11 @@ class Snapshot:
     cost: dict[str, float] = field(default_factory=dict)           # ticker -> the same, per market
     blocked: set[str] = field(default_factory=set)                 # tickers with a lost create
     ghosts: list[dict] = field(default_factory=list)               # cancelled seconds ago
+    tied: float | None = None    # cash Kalshi keeps for all of it, if that's not simply the sum of risk
+
+    @property
+    def in_use(self) -> float:
+        return sum(self.risk.values()) if self.tied is None else self.tied
 
     def own_size(self, ticker: str, side: str) -> dict[int, float]:
         """price -> our contracts there. Includes orders cancelled moments ago, which
@@ -93,6 +99,13 @@ class OrderManager:
                  budget: float = 2_000.0, log=print):
         self.client, self.clock, self.budget, self.log = client, clock, budget, log
         self.account_cap = float("inf")              # most at risk over all games, held + resting
+        self.max_deployed = float("inf")             # the same as a fixed number of dollars (config.yaml)
+        self.shares: dict[str, float] = {}           # game -> part of `budget` it may use (capital.py)
+        self.book_risk = None                        # nets positions: see universal.Universal.book_risk
+        self.why: dict[str, str] = {}                # ticker -> code: why it should have no order now
+        self.unpriced: dict[str, str] = {}           # the same, from the pricing pass alone
+        self.codes: dict[str, str] = {}              # game -> code for `halted`
+        self.fair: dict[str, float | None] = {}      # client id -> fair value when we placed it
         self.pulled_by_kalshi: dict[str, str] = {}   # game -> why its orders were pulled for us
         self.halted: dict[str, str] = {}             # game -> why it may not have orders (universal.py)
         self.check = None                            # last look at a whole set of orders (universal.py)
@@ -102,11 +115,21 @@ class OrderManager:
         self.con = sqlite3.connect(db)
         self.con.row_factory = sqlite3.Row
         self.con.executescript(SCHEMA)
+        if "reason" not in [r["name"] for r in self.con.execute("PRAGMA table_info(order_events)")]:
+            self.con.execute("ALTER TABLE order_events ADD COLUMN reason TEXT")     # a file from before
 
     # ------------------------------------------------------------ bookkeeping
-    def _event(self, ticker: str, what: str, detail: str = "") -> None:
-        self.con.execute("INSERT INTO order_events VALUES (?,?,?,?)",
-                         (self.clock(), ticker, what, detail))
+    def budget_for(self, game: str) -> float:
+        return self.budget * self.shares.get(game, 1.0)
+
+    def record_states(self, changes: list[tuple]) -> None:
+        """changes: (ts, game, was, state, why), from states.py."""
+        self.con.executemany("INSERT INTO states VALUES (?,?,?,?,?)", changes)
+        self.con.commit()
+
+    def _event(self, ticker: str, what: str, detail: str = "", reason: str = "") -> None:
+        self.con.execute("INSERT INTO order_events VALUES (?,?,?,?,?)",
+                         (self.clock(), ticker, what, detail, reason))
         self.con.commit()
         self.log(f"  {what:9s} {ticker} {detail}".rstrip())
 
@@ -152,7 +175,7 @@ class OrderManager:
                     self.pulled_by_kalshi[ticker_game(row["ticker"])] = (
                         "Kalshi pulled our order early: too many fills at once, or the market paused")
                 elif gone["status"] == "canceled":
-                    self._event(row["ticker"], "expired", f"{row['side'].upper()} {row['price']}c")
+                    self._event(row["ticker"], "expired", f"{row['side'].upper()} {row['price']}c", "EXPIRED")
             except ApiError as e:
                 if e.status != 404:
                     raise
@@ -165,6 +188,8 @@ class OrderManager:
         snap = Snapshot()
         ours: dict[str, float] = {}
         cost: dict[str, float] = {}
+        held: dict[tuple, list[float]] = {}          # (ticker, side) -> [contracts, dollars]
+        lost: dict[str, float] = {}                  # ticker -> dollars in orders that may be live
         positions = {p["ticker"]: p for p in self.client.positions()}
         for r in self.con.execute("SELECT * FROM orders").fetchall():
             if (r["status"] not in ("resting", "unknown") and r["ticker"] not in positions
@@ -172,14 +197,23 @@ class OrderManager:
                 continue                             # the game is settled: no longer at risk
             ours[r["ticker"]] = ours.get(r["ticker"], 0) + r["filled"]
             cost[r["ticker"]] = cost.get(r["ticker"], 0) + r["filled"] * r["loss"]
+            if r["filled"] > 0:
+                h = held.setdefault((r["ticker"], r["side"]), [0.0, 0.0])
+                h[0], h[1] = h[0] + r["filled"], h[1] + r["filled"] * r["loss"]
             if r["status"] == "resting" and r["remaining"] > 0:
-                snap.resting.setdefault(r["ticker"], []).append(dict(r))
+                snap.resting.setdefault(r["ticker"], []).append(
+                    dict(r, fair=self.fair.get(r["client_id"])))
             elif r["status"] == "unknown":
                 snap.blocked.add(r["ticker"])
                 cost[r["ticker"]] += r["count"] * r["loss"]     # assume the worst: it's live
+                lost[r["ticker"]] = lost.get(r["ticker"], 0) + r["count"] * r["loss"]
         for t, p in positions.items():
             ours[t] = max(ours.get(t, 0), abs(_num(p["position_fp"])))
             cost[t] = max(cost.get(t, 0), _num(p["market_exposure_dollars"]) + _num(p["fees_paid_dollars"]))
+            if _num(p["position_fp"]):               # where the exchange counts more than we do, believe it
+                h = held.setdefault((t, "yes" if _num(p["position_fp"]) > 0 else "no"), [0.0, 0.0])
+                h[0] = max(h[0], abs(_num(p["position_fp"])))
+                h[1] += max(0.0, cost[t] - lost.get(t, 0) - sum(held.get((t, s), (0, 0))[1] for s in ("yes", "no")))
         self.ghosts = [g for g in self.ghosts if self.clock() - g[0] < GHOST_S]
         snap.ghosts = [o for _, o in self.ghosts]
         snap.cost = {t: c for t, c in cost.items() if c > 0}
@@ -188,6 +222,12 @@ class OrderManager:
             g = ticker_game(t)
             if g and dollars > 0:
                 snap.risk[g] = snap.risk.get(g, 0) + dollars
+        if self.book_risk:                           # what can't all lose together shouldn't count as if it could
+            worst, tied = self.book_risk(held)
+            for t, dollars in lost.items():
+                worst[ticker_game(t)] = worst.get(ticker_game(t), 0) + dollars
+            snap.risk = {g: min(r, worst.get(g, r)) for g, r in snap.risk.items()}
+            snap.tied = tied + sum(lost.values())
         return snap
 
     def _resolve_unknown(self, row) -> None:
@@ -231,7 +271,7 @@ class OrderManager:
                          (expires - now < config.ORDER_RENEW_S and d and expires < d.gone_by - 1))
                 good = (d and i == 0 and o["side"] == d.side and o["price"] == d.price_cents
                         and not renew and now < d.gone_by
-                        and o["remaining"] >= 0.5 * d.contracts)    # else worth losing our place
+                        and o["remaining"] >= 0.5 * min(d.contracts, d.enough))    # else worth losing our place
                 exposed = o["remaining"]             # before shrinking: some may just have filled
                 if good and o["remaining"] > d.contracts:
                     try:                                            # keeps our place in line
@@ -248,7 +288,7 @@ class OrderManager:
                     have.add(ticker)
                     kept_risk[d.game] = kept_risk.get(d.game, 0) + exposed * o["loss"]
                     continue
-                gone = self._cancel(o)
+                gone = self._cancel(o, self._reason(o, d, renew, now))
                 if gone is None:
                     stuck.add(ticker)
                     g = ticker_game(ticker)
@@ -263,8 +303,8 @@ class OrderManager:
         for ticker, d in want.items():
             n = int(d.contracts - late.get(ticker, 0))
             top = books[ticker].side(d.side) if books and ticker in books else None
-            room = self.budget - snap.risk.get(d.game, 0) - kept_risk.get(d.game, 0)
-            total = self.account_cap - sum(snap.risk.values()) - sum(kept_risk.values())
+            room = self.budget_for(d.game) - snap.risk.get(d.game, 0) - kept_risk.get(d.game, 0)
+            total = self.account_cap - snap.in_use - sum(kept_risk.values())
             why = ("" if ticker not in have else "kept")
             if not why:
                 why = ("waiting on a lost order" if ticker in stuck else
@@ -291,7 +331,17 @@ class OrderManager:
                 did["skipped"] += 1
         return did
 
-    def _cancel(self, o: dict) -> float | None:
+    def _reason(self, o: dict, d: Desired | None, renew: bool, now: float) -> str:
+        """Why an order has to go, as a code (markout.py counts them)."""
+        if d is None:
+            return self.why.get(o["ticker"], "NOT_WANTED")
+        fell = (o["fair"] - d.fair) * 100 if None not in (o.get("fair"), d.fair) else 0
+        return ("PRE_MATCH_CUTOFF" if now >= d.gone_by else
+                "TOXIC_QUOTE" if d.price_cents < o["price"] and fell >= max(1, config.TOXIC_TICKS) - 1e-6 else
+                "REPRICED" if (o["side"], o["price"]) != (d.side, d.price_cents) else
+                "RENEWED" if renew else "RESIZED")
+
+    def _cancel(self, o: dict, reason: str = "") -> float | None:
         """Cancel one order. Returns contracts that filled since we last looked, or
         None if we can't be sure it's gone."""
         try:
@@ -308,14 +358,15 @@ class OrderManager:
             if final["status"] == "resting":
                 return None
             late = max(0.0, _num(final["fill_count_fp"]) - o["filled"])
-        return self._closed(o, late)
+        return self._closed(o, late, reason)
 
-    def _closed(self, o: dict, late: float) -> float:
+    def _closed(self, o: dict, late: float, reason: str = "") -> float:
         self.ghosts.append((self.clock(), o))
         self.con.execute("UPDATE orders SET status='cancelled', remaining=0, filled=filled+? WHERE client_id=?",
                          (late, o["client_id"]))
         self._event(o["ticker"], "cancelled", f"{o['side'].upper()} {o['price']}c"
-                    + (f", {late:g} filled first" if late else ""))
+                    + (f", {late:g} filled first" if late else ""), reason)
+        self.fair.pop(o["client_id"], None)
         return late
 
     def _groups(self, desired: list[Desired]) -> dict[str, str]:
@@ -327,7 +378,7 @@ class OrderManager:
         for game, orders in by_game.items():
             if self.clock() < self.rest_until.get(game, 0):
                 continue
-            limit = fill_limit(orders, self.budget)
+            limit = fill_limit(orders, self.budget_for(game))
             row = self.con.execute("SELECT * FROM order_groups WHERE game=?", (game,)).fetchone()
             try:
                 if row is None:
@@ -359,12 +410,13 @@ class OrderManager:
             except ApiError:
                 self._forget_group(game)             # the next order gets a new one
 
-    def pull(self, games: set[str], snap: Snapshot) -> int:
+    def pull(self, games: set[str], snap: Snapshot, codes: dict[str, str] | None = None) -> int:
         """Cancel everything resting on these games, in as few requests as possible."""
         return self._cancel_many([o for t, orders in snap.resting.items()
-                                  if ticker_game(t) in games for o in orders])
+                                  if ticker_game(t) in games for o in orders],
+                                 lambda o: (codes or {}).get(ticker_game(o["ticker"]), "PAUSED"))
 
-    def _cancel_many(self, orders: list[dict]) -> int:
+    def _cancel_many(self, orders: list[dict], reason=lambda o: "") -> int:
         """Returns how many are confirmed gone."""
         try:
             closed = self.client.cancel_many(orders) if len(orders) > 1 else {}
@@ -373,10 +425,10 @@ class OrderManager:
         gone = 0
         for o in orders:
             if o["order_id"] in closed:
-                self._closed(o, max(0.0, o["remaining"] - closed[o["order_id"]]))
+                self._closed(o, max(0.0, o["remaining"] - closed[o["order_id"]]), reason(o))
                 gone += 1
             else:
-                gone += self._cancel(o) is not None
+                gone += self._cancel(o, reason(o)) is not None
         return gone
 
     def day_start(self, equity: float) -> float:
@@ -394,6 +446,7 @@ class OrderManager:
                          (cid, None, d.ticker, d.side, d.price_cents, n, 0, n, d.loss, "unknown",
                           self.clock(), int(expires)))
         self.con.commit()
+        self.fair[cid] = d.fair
         try:
             r = self.client.create(body)
         except ApiError as e:
@@ -419,7 +472,7 @@ class OrderManager:
         return True
 
     # ------------------------------------------------------------ pull it all
-    def cancel_all(self, tries: int = 5, sleep=time.sleep) -> int:
+    def cancel_all(self, tries: int = 5, sleep=time.sleep, reason: str = "SHUTDOWN") -> int:
         """Pull every order of ours and check. Returns how many may still be resting;
         those still expire by themselves within ORDER_TTL_S."""
         left = -1
@@ -434,7 +487,7 @@ class OrderManager:
                     self._save(o)
                 self._cancel_many([dict(self.con.execute(
                     "SELECT * FROM orders WHERE client_id=?", (o["client_order_id"],)).fetchone())
-                    for o in orders])
+                    for o in orders], lambda o: reason)
             except ApiError as e:
                 self.log(f"  cancel-all attempt {attempt + 1}: {e}")
             sleep(min(1.0 * (attempt + 1), 3))

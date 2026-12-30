@@ -281,7 +281,8 @@ class Planner(unittest.TestCase):
         self.now, self.events, self.took, self.asked = NOW, [event(prices())], 0.0, []
         keep = {k: mock.patch.object(config, k, copy.copy(getattr(config, k))) for k in (
             "ALL_SERIES", "SPORT_OF", "PLAYER_SERIES", "EVENT_CORRELATION", "INVENTORY_AVERSION", "LEAD_SLACK_CENTS",
-            "QUOTE_OPEN_HOURS_BEFORE_START", "MAX_QUOTE_AGE_S")}
+            "QUOTE_OPEN_HOURS_BEFORE_START", "MAX_QUOTE_AGE_S", "PENNY", "MIN_NET_EDGE", "TOXIC_TICKS", "HOLD_TICKS", "MIN_LIFE_S",
+            "MARKOUT_MINUTES", "WEBHOOKS_ON", "WEBHOOK_HOURLY", "WEBHOOK_QUIET_MIN", "DAILY_SUMMARY", "EVENT_LOSS_ALERT")}
         for p in keep.values():
             p.start()
             self.addCleanup(p.stop)
@@ -323,6 +324,39 @@ class Planner(unittest.TestCase):
         self.assertAlmostEqual(fair["PTS-BOSJTATUM0-25"], .45, places=2)
         self.assertNotIn("PTS-BOSJBROWN7-25", fair)                      # not in the feed: no guess
         self.assertTrue(all(d.side == "no" for d in out.values()))
+
+    def test_correlated_positions_count_once(self):
+        u = self.make()
+        self.plan(u)
+        g, held = "nba|" + CODE, lambda *legs: u.book_risk({(f"{s}-{CODE}-{end}", "no"): [100, c] for s, end, c in legs})
+        both = [("KXNBAGAME", "BOS", 40), ("KXNBAGAME", "CHI", 70)]
+        self.assertEqual(held(*both), ({g: 10}, 110))            # one always pays, but Kalshi keeps all the cash...
+        u.cfg["capital"]["collateral_return"] = True
+        self.assertEqual(held(*both), ({g: 10}, 10))             # ...unless its collateral return is on
+        # Boston by over 6.5 and Chicago winning can't both happen
+        self.assertEqual(held(("KXNBASPREAD", "BOS6", 50), ("KXNBAGAME", "CHI", 70)), ({g: 20}, 120))
+        self.assertEqual(held(("KXNBATOTAL", "205", 40), ("KXNBATOTAL", "210", 50))[0], {g: 90})
+        self.assertEqual(held(("KXNBATOTAL", "999", 40), ("KXNBATOTAL", "210", 50))[0], {g: 90})     # unknown line
+
+    def test_busy_lines_are_sized_up_and_quiet_ones_down(self):
+        with mock.patch.dict(LISTINGS["KXNBATOTAL"]["markets"][1], volume_24h_fp="50000"):
+            u = self.make()
+            out, _ = self.plan(u)
+            flat, _ = self.plan(self.make(capital__min_share=1))
+        self.assertEqual(out["TOTAL-210"].contracts, flat["TOTAL-210"].contracts)
+        self.assertAlmostEqual(out["TOTAL-205"].contracts / flat["TOTAL-205"].contracts, .25, delta=.01)
+        self.assertEqual(u.shares, {"nba|" + CODE: 1})
+        self.assertTrue(all(out[k].price_cents == flat[k].price_cents for k in flat))       # size only, never price
+
+    def test_reasons_and_states_are_kept(self):
+        u = self.make()
+        self.plan(u)
+        self.assertEqual(u.why["KXNBAPTS-" + CODE + "-BOSJBROWN7-25"], "NOT_IN_FEED")
+        self.assertEqual([c[1:4] for c in u.changes], [("nba|" + CODE, "", "ACTIVE")])
+        self.events = OSError("down")
+        self.plan(u)
+        self.assertEqual((u.codes["nba|" + CODE], u.changes[-1][2:4]), ("STALE_FEED", ("ACTIVE", "STALE_HALTED")))
+        self.assertEqual(u.tags["KXNBATOTAL-" + CODE + "-210"], ("nba", "total", 1))
 
     def test_edge_covers_fee_buffer_and_target(self):
         out, _ = self.plan(self.make())
@@ -468,19 +502,27 @@ class Settings(unittest.TestCase):
         with self.assertRaisesRegex(settings.BadSettings, "KXNBAPTS"):
             settings.check(bad)
 
+    def test_there_is_no_real_money_mode(self):
+        for mode in ("live", "real", ""):
+            with self.assertRaisesRegex(settings.BadSettings, "no real-money mode"):
+                settings.check(cfg(execution__mode=mode))
+        with self.assertRaisesRegex(settings.BadSettings, "min_share"):
+            settings.check(cfg(capital__min_share=0))
+
     def test_only_goes_with_paper(self):
-        for flags in (["--universal"], ["--paper", "--universal", "--nfl"], ["--paper", "--leagues", "NBA"]):
+        for flags in (["--universal", "--dry"], ["--universal", "--practice"], ["--paper", "--universal", "--nfl"], ["--paper", "--leagues", "NBA"]):
             with mock.patch("sys.argv", ["run_demo.py", *flags]), mock.patch("sys.stderr"), self.assertRaises(SystemExit):
                 run_demo.main()
 
 
 class Loop(unittest.TestCase):
     def test_halted_games_are_cancelled_and_the_set_is_checked(self):
-        om = mock.Mock(pulled_by_kalshi={}, halted={"nba|G": "news"}, account_cap=1e9, budget=2000)
+        om = mock.Mock(pulled_by_kalshi={}, halted={"nba|G": "news"}, account_cap=1e9, budget=2000,
+                       unpriced={}, codes={"nba|G": "NEWS_SUSPENDED"}, shares={})
         om.sync.return_value, om.pull.return_value = Snapshot(), 1
         om.client.depths.return_value = {"T": Depth()}
-        guard = mock.Mock()
-        guard.games.return_value = set()
+        guard = mock.Mock(code={})
+        guard.alarms.return_value = set()
         guard.allowed.return_value = ([], [])
         om.check.side_effect = lambda want: want
         run_demo.step(om, guard, [], {})

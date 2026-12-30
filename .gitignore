@@ -5,5 +5,7 @@ sgo_openapi.json
 *.key
 STOP
 alert_channel.txt
+webhooks.txt
+tapes/
 *.sqlite-wal
 *.sqlite-shm

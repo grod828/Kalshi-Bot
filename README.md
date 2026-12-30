@@ -298,7 +298,11 @@ What it does: devigs Pinnacle/Circa/BookMaker (mock feed), builds weighted conse
 - `oracle.py` — any-sport odds reading: devig, book weights, bad-print filter
 - `dists.py` — prices lines no sportsbook quotes (normal, Student t, lognormal, Poisson, negative binomial)
 - `states.py` — what each game may do now: active, lineup caution, news, stale odds, closed
-- `recorder.py` — saves raw prices from paper runs; `alerts.py` — phone alert if the bot stops
+- `capital.py` — a game's true worst case, and which lines get full size
+- `tape.py` / `replay.py` — records whole sessions; runs them again with other settings
+- `markout.py` — how fills aged, why orders came down
+- `recorder.py` — saves raw prices from paper runs; `alerts.py` — phone alert if the bot stops;
+  `webhooks.py` — messages to Discord, Slack or Telegram
 - `audit.py` / `run_phase1.py` — coverage + band-frequency study into SQLite, with a two-part pass/fail gate report (events/day + quotable)
 - `config.py` — keys, series tickers, books, thresholds (env-var overridable)
 - `mock_feed.py` — mock sharp + DK/FD odds for `main.py`
@@ -555,16 +559,17 @@ to land, and trades in that time still fill us.
 about 10 seconds late (20 when many lines trade at once). With `--practice` odds it says nothing
 about profit.
 
-## Any sport (`run_demo.py --paper --universal`)
+## Any sport (`run_demo.py --universal`)
 
 ```bash
 pip install pyyaml
-SGO_MAX_GAMES=100000 python run_demo.py --paper --universal --leagues NFL,NBA
+SGO_MAX_GAMES=100000 python run_demo.py --universal --leagues NFL,NBA
 ```
 
 One engine for every market in `config.yaml`: 39 Kalshi series over NFL, NBA, NHL, college football
 and basketball, MLB, the Premier League and La Liga. Winners, spreads, totals, team totals, player
-lines. Adding a market is one line there, no code. Leave out `--leagues` for all of them. Paper only.
+lines. Adding a market is one line there, no code. Leave out `--leagues` for all of them. Paper only:
+`execution.mode` in `config.yaml` accepts `shadow` (real prices, pretend orders) and nothing else.
 It doesn't touch `--nfl` or `--soccer`, and its results are filed apart from theirs.
 
 **Fair value.** Each book's padding comes off with the power method, two-way or three-way, then the
@@ -598,6 +603,72 @@ about 1,100 an hour: the free plan's 2,500 a month last two hours. It needs the 
 **Not proven:** that these markets pay whoever rests in line. Only the NFL and soccer lines above were
 studied (`scout.py`). Selling a position back to cut risk isn't built: exposure is held down by asking
 for more edge and by the per-game limit.
+
+### When an order moves (`execution:`)
+| Fair value | Our order |
+|---|---|
+| fell 1¢ or more since we placed it | must earn its full edge again, or it's cancelled at the next check |
+| rose by up to 1¢, tied for best | stays: its place in line is worth more than the cent |
+| rose by more, or someone outbid us | moves to 1¢ above the best rival if there's room |
+
+An order that still earns its full edge after a fall isn't cancelled: placing it again at the same
+price would only lose its place. An order isn't replaced by a bigger one either, unless it's too small
+for the fills we can hope for. That, and a fix for lines being cancelled and placed again after a pause,
+took the same 14 minutes of NBA and NHL from 1,754 orders to 1,119 in replay, with the same 2 fills. No order ever rests with under 0.25¢ after fees, and every order is
+sent post-only, so it can't fill at once as a taker.
+
+### Where the money goes (`capital:`, `capital.py`)
+- **One game can cost at most $2,000**, whatever happens. Positions that can't all lose together count
+  once: NO on both teams for $1.10 can only lose 10¢. Unfilled orders always count in full.
+- **All games together: at most $160,000** in orders and positions.
+- **Busy lines get full size, quiet ones a quarter.** The score is contracts traded an hour × cents we'd
+  keep × how many sharp books stand behind the price. It changes sizes, never prices.
+- **Freed cash.** Kalshi gives cash back early only for markets it marks as mutually exclusive: who wins.
+  Not for spreads, totals or player lines (checked Dec 30). It must be switched on in your Kalshi
+  account before your first order in a game. Until then keep `collateral_return: false`; the bot
+  frees room under the $2,000 limit either way, but not room under the $160,000 one.
+
+## Run a session again (`replay.py`)
+Every paper run records itself to `tapes/`: odds, listings, order books, trades, outages.
+```bash
+python replay.py
+python replay.py tapes/FILE --set pricing.target_edge_cents=0.25 --set safety.cutoff_s=900
+```
+The first lists what's recorded. The second runs the session as it was and once more per `--set`, side
+by side: profit, fill rate, and how far prices moved against us after fills. Pairs after one `--set` go
+together. It's the real bot on the recorded clock and network, so the same tape and settings always give
+the same answer, and nothing is seen before its time. The first replay of a tape asks Kalshi for the
+public trades of every line that traded in that window (a few minutes for a big one), and for results.
+
+**Checked Dec 30 against real sessions.** Soccer, 35 lines: the replay placed the same 35 orders at the
+same prices. NBA and NHL, first 10 minutes: 1,442 orders against 1,404 live, and the reasons they came
+down agree within 7% for the three big ones. Of the two lines that filled live, the replay filled one
+(71 of 76 contracts) and missed the other (41 contracts). So compare a replay with another replay, not with the live run.
+
+It can't know how others would have reacted to different orders. Lines we weren't following have only
+Kalshi's best prices on tape, not the full book. Try settings on some sessions and check them on others:
+with a few games, the best-looking setting is mostly luck. 14 minutes of NBA and NHL took 2.4 MB; delete old
+files whenever you like. `TAPE_DIR=off` records none.
+
+## Were they good fills? (`markout.py`)
+```bash
+python markout.py
+```
+For every paper fill: the edge we thought we had, what was left of it 1, 5 and 30 minutes later and at
+kickoff, by sport, market type, time to kickoff, and number of sharp books. Then why orders came down
+(STEAM_MOVE, NEWS_SUSPENDED, STALE_FEED, PRE_MATCH_CUTOFF, TOXIC_QUOTE, OUTBID...) and every state games
+went through. If the edge fades after fills, the people filling us know more than we do. Fills are in
+`paper.sqlite`, orders and states in `paper_orders.sqlite`.
+
+## Messages to Discord, Slack or Telegram (`webhooks.py`)
+Put one webhook address per line in a file called `webhooks.txt` in this folder, then:
+```bash
+python webhooks.py
+```
+That sends a test. The bot then tells you when games are pulled, a key is refused, one game is down
+$1,000, or it stopped by itself, plus the day's result. At most one message per kind of trouble in 10
+minutes and 20 an hour. An address is a password: git ignores the file, and it doesn't belong in
+`config.yaml`. This doesn't replace the phone alert below: it can't reach you if the Mac is off.
 
 ## Saved prices (`recorder.py`)
 Paper runs save every raw price they see to `market_data.sqlite`: Kalshi's best prices for every

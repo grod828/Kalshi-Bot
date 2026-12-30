@@ -13,6 +13,7 @@ listed an hour late. The earliest time any source gives for the game counts.
 """
 from __future__ import annotations
 
+import dataclasses
 import datetime as dt
 import math
 import re
@@ -24,6 +25,7 @@ from dataclasses import dataclass
 from difflib import SequenceMatcher
 
 import book
+import capital
 import config
 import settings
 import sgo_adapter
@@ -32,6 +34,7 @@ from fees import WORST_CASE, FeeSchedule, schedule_from_api
 from kalshi_markets import TRADEABLE_STATUSES, LiveKalshiMarkets, kickoff_ts, parse_event_date
 from mapping import kalshi_game_date, norm, norm_team
 from oracle import SIDES, Game, read_game
+from order_manager import ticker_game
 from quoting import Config, Desired
 from states import NO_ORDERS, Watch
 
@@ -59,6 +62,16 @@ class Contract:
     teams: tuple = ()                                # ((name, short), (name, short))
     fees: FeeSchedule = WORST_CASE
     top: book.Book | None = None
+    day_volume: float = 0.0                          # contracts traded in the past 24 hours
+
+
+# why a line has no order -> the same as a code, for the records (markout.py)
+CODES = {"no fresh sportsbook price": "STALE_FEED", "books disagree": "BOOKS_DISAGREE",
+         "sharp price just moved": "STEAM_MOVE", "quiet time before lineups": "LINEUP_QUIET",
+         "too close to certain": "TOO_EXTREME", "no room for our edge": "NO_EDGE", "not open yet": "NOT_OPEN",
+         "game not in the odds feed": "NOT_IN_FEED", "player not in the odds feed": "NOT_IN_FEED",
+         "no sportsbook quotes this line": "NOT_PRICED", "too far from any quoted line": "NOT_PRICED",
+         "start time unknown": "NOT_IN_FEED", **NO_ORDERS}
 
 
 # ------------------------------------------------------------------- Kalshi side
@@ -88,7 +101,8 @@ def read_event(league: str, series: str, market: dict, ev: dict, info: dict) -> 
         if not entity:
             continue
         out.append(Contract(m["ticker"], series, entity, line, date, ev["event_ticker"], kickoff_ts(m), league, code,
-                            who, teams, schedule_from_api(info, ev) if info else WORST_CASE, book.from_market(m)))
+                            who, teams, schedule_from_api(info, ev) if info else WORST_CASE, book.from_market(m),
+                            float(m.get("volume_24h_fp") or 0)))
     return out
 
 
@@ -199,7 +213,7 @@ def odd_ids(want: set[tuple]) -> list[str]:
 
 # ----------------------------------------------------------------------- planner
 def fair_yes(c: Contract, m: dict, game: Game, sides: dict, shapes: dict, cfg: dict):
-    """(chance of YES, modelled?, market key, odds time), or a reason in words."""
+    """(chance of YES, modelled?, market key, odds time, sharp books behind it), or a reason in words."""
     kind = m["kind"]
     key = feed_keys(m)[0]
     if kind == "team_total":
@@ -216,7 +230,7 @@ def fair_yes(c: Contract, m: dict, game: Game, sides: dict, shapes: dict, cfg: d
         return "books disagree"
     if kind == "winner":
         rung = market.outcomes.get("draw" if c.who == "TIE" else sides.get(c.who, ""))
-        return (rung.p, False, key, rung.ts) if rung else "no fresh sportsbook price"
+        return (rung.p, False, key, rung.ts, rung.sharps) if rung else "no fresh sportsbook price"
     line, flip = 0.5 if kind == "both_score" else c.line, False
     if kind == "spread" and sides.get(c.who) == "away":
         line, flip = -line, True                     # away wins by over 6.5 = home's margin under -6.5
@@ -224,7 +238,7 @@ def fair_yes(c: Contract, m: dict, game: Game, sides: dict, shapes: dict, cfg: d
         return "books disagree"
     rung = market.ladder.get(line)
     if rung:
-        p, modelled, ts = rung.p, False, rung.ts
+        p, modelled, ts, sharps = rung.p, False, rung.ts, rung.sharps
     else:
         shape = shapes.get(m.get("shape", ""), {"model": False})
         if not shape.get("model", True):
@@ -233,11 +247,12 @@ def fair_yes(c: Contract, m: dict, game: Game, sides: dict, shapes: dict, cfg: d
         if curve is None or curve.gap(line) > cfg["pricing"]["model_max_sd" if curve.wide else "model_max_sd_alone"]:
             return "too far from any quoted line"
         p, modelled, ts = curve.p_over(line), True, min(r.ts for r in market.ladder.values())
+        sharps = max(r.sharps for r in market.ladder.values())
         # whatever the curve says, stay between the quoted lines on either side
         below = [r.p for x, r in market.ladder.items() if x < line]
         above = [r.p for x, r in market.ladder.items() if x > line]
         p = min(max(p, max(above, default=0)), min(below, default=1))
-    return (1 - p if flip else p), modelled, key, ts
+    return (1 - p if flip else p), modelled, key, ts, sharps
 
 
 class Universal:
@@ -261,6 +276,14 @@ class Universal:
         self.listed: set[str] = set()                        # games on Kalshi right now
         self.failures = 0
         self.counts: Counter = Counter()
+        self.why: dict[str, str] = {}                        # ticker -> code: why it isn't priced
+        self.codes: dict[str, str] = {}                      # game id -> code for `halted`
+        self.changes: list[tuple] = []                       # game states, for the records
+        self.known: dict[str, Contract] = {}                 # every line we've ever read
+        self.tags: dict[str, tuple] = {}                     # ticker -> (sport, kind, sharp books)
+        self.scores: dict[str, float] = {}                   # ticker -> see capital.route
+        self.shares: dict[str, float] = {}                   # game id -> part of the per-game limit
+        self.turnover = capital.Turnover(cfg["capital"]["volume_window_min"] * 60)
         self._teach_config()
 
     def _teach_config(self) -> None:
@@ -277,6 +300,13 @@ class Universal:
         config.LEAD_SLACK_CENTS = size["min_requote_ticks"]
         config.QUOTE_OPEN_HOURS_BEFORE_START = self.cfg["safety"]["open_hours"]
         config.MAX_QUOTE_AGE_S = self.cfg["feed"]["max_quote_age_s"]
+        trade, tell = self.cfg["execution"], self.cfg["telemetry"]
+        config.PENNY, config.MIN_NET_EDGE = trade["penny"], trade["min_net_edge_cents"] / 100
+        config.TOXIC_TICKS, config.HOLD_TICKS = trade["toxic_ticks"], trade["max_passive_edge_ticks"]
+        config.MIN_LIFE_S = trade["min_order_life_s"]
+        config.MARKOUT_MINUTES, config.WEBHOOKS_ON = tuple(tell["markout_minutes"]), tell["webhooks"]
+        config.WEBHOOK_HOURLY, config.WEBHOOK_QUIET_MIN = tell["max_messages_per_hour"], tell["quiet_min"]
+        config.DAILY_SUMMARY, config.EVENT_LOSS_ALERT = tell["daily_summary"], tell["event_loss_alert_dollars"]
 
     # -------------------------------------------------------------- reading
     def _listings(self) -> None:
@@ -301,6 +331,9 @@ class Universal:
             lg, m = self.market[t]
             got = [c for ev in events for c in read_event(lg, t, m, ev, info)]
             self.contracts[t] = [c for c in got if c.start_ts is None or c.start_ts < soon]
+            for c in got:
+                self.known[c.ticker] = c
+                self.turnover.note(c.ticker, now, c.top.volume)
             self.read_at[t] = now
             self.due[t] = now + (self.cfg["feed"]["listing_refresh_s"] - 1 if self.contracts[t] else QUIET_S)
             time.sleep(self.kalshi.pause_s)
@@ -344,7 +377,8 @@ class Universal:
         for lines in self.contracts.values():
             for c in lines:
                 games.setdefault(game_id(self.leagues[c.league]["sport"], c.code), []).append(c)
-        self.counts, self.halted, out, odds = Counter(), {}, [], {}
+        self.counts, self.halted, self.codes, out, odds = Counter(), {}, {}, [], {}
+        self.why, self.scores = {}, {}
         for gid, lines in games.items():
             league = self.leagues[lines[0].league]
             found = pair(lines[0].teams, lines[0].game_date, feed.get(league["feed"], []))
@@ -352,22 +386,26 @@ class Universal:
                 self.pairs[gid] = (found[0].start, found[1])
             starts = [c.start_ts for c in lines if c.start_ts] + ([self.pairs[gid][0]] if gid in self.pairs else [])
             if not starts:
-                self.counts["start time unknown"] += len(lines)
+                self._skip("start time unknown", *lines)
                 continue
             start = min(starts)
             if start - now > self.cfg["safety"]["open_hours"] * 3600:
-                self.counts["not open yet"] += len(lines)
+                self._skip("not open yet", *lines)
                 continue
             if gid not in self.pairs:
-                self.counts["game not in the odds feed"] += len(lines)
+                self._skip("game not in the odds feed", *lines)
                 continue
-            watch = self.watches.setdefault(gid, Watch(self.cfg, self.cfg["bands"][league.get("bands", "default")]))
+            if gid not in self.watches:
+                self.watches[gid] = Watch(self.cfg, self.cfg["bands"][league.get("bands", "default")],
+                                          lambda *change, g=gid: self.changes.append((self.clock(), g, *change)))
+            watch = self.watches[gid]
             game = found[0] if found else None
             state, steamed = watch.update(game, start, now, down), watch.steam(game, now) if game else {}
             if state in NO_ORDERS:
-                self.halted[gid] = watch.why
+                self.halted[gid], self.codes[gid] = watch.why, NO_ORDERS[state]
             if game:
                 self._price(gid, lines, game, found[1], watch, state, steamed, start, out, odds)
+        out = self._route(out)
         self.listed = set(games)
         self.last = out, odds
         if keep:
@@ -385,6 +423,17 @@ class Universal:
                           {v: q for gs in feed.values() for g in gs for v, q in g.quotes.items()})
         return out, odds
 
+    def _skip(self, reason: str, *lines: Contract) -> None:
+        self.counts[reason] += len(lines)
+        self.why.update({c.ticker: CODES[reason] for c in lines})
+
+    def _route(self, out: list[Desired]) -> list[Desired]:
+        """Full size where contracts change hands and the price is sure, less where they don't."""
+        lines, self.shares = capital.route(self.scores, {d.ticker: d.game for d in out},
+                                           self.cfg["capital"]["min_share"])
+        sized = [(d, max(1, int(d.contracts * lines[d.ticker]))) for d in out]
+        return [dataclasses.replace(d, contracts=n, size=n) for d, n in sized]
+
     def _price(self, gid, lines, game, sides, watch, state, steamed, start, out, odds) -> None:
         pricing, size, shapes = self.cfg["pricing"], self.cfg["size"], self.cfg["shapes"]
         pull = start - self.cfg["safety"]["cutoff_s"]
@@ -395,23 +444,24 @@ class Universal:
             _, m = self.market[c.ticker.split("-")[0]]
             got = fair_yes(c, m, game, sides, shapes, self.cfg)
             if isinstance(got, str):
-                self.counts[got] += 1
+                self._skip(got, c)
                 continue
-            p, modelled, key, ts = got
+            p, modelled, key, ts, sharps = got
             odds[c.ticker] = (gid, p, ts)
+            self.tags[c.ticker] = self.leagues[c.league]["sport"], m["kind"], sharps
             side = m.get("side", "no")
             fair = p if side == "yes" else 1 - p
             if state in NO_ORDERS:
-                self.counts[state] += 1
+                self._skip(state, c)
                 continue
             if key in steamed:
-                self.counts["sharp price just moved"] += 1
+                self._skip("sharp price just moved", c)
                 continue
             if not watch.band["size"]:
-                self.counts["quiet time before lineups"] += 1
+                self._skip("quiet time before lineups", c)
                 continue
             if not pricing["min_price_cents"] <= fair * 100 <= pricing["max_price_cents"]:
-                self.counts["too close to certain"] += 1
+                self._skip("too close to certain", c)
                 continue
             edge = (pricing["target_edge_cents"] + pricing["adverse_selection_cents"]) * watch.band["edge"] / 100
             edge += pricing["model_extra_cents"] / 100 if modelled else 0
@@ -421,16 +471,57 @@ class Universal:
                 top -= 1
             low = max(1, top - int(pricing["room_cents"]))
             if top < 1:
-                self.counts["no room for our edge"] += 1
+                self._skip("no room for our edge", c)
                 continue
             loss = low / 100 + fee(low / 100)
             n = int(size["max_line_dollars"] * watch.band["size"] / loss)
             if n < 1:
-                self.counts["no room for our edge"] += 1
+                self._skip("no room for our edge", c)
                 continue
+            rival = c.top.side(side).bid if c.top else None
+            at = low if rival is None else max(low, int(rival) + 1)      # where we'd have to stand
+            keep = fair - at / 100 - fee(at / 100) if at <= top else 0.0
+            self.scores[c.ticker] = (self.turnover.rate(c.ticker, c.day_volume) * max(0.0, keep) * 100
+                                     * capital.sureness(sharps, modelled))
             out.append(Desired(c.ticker, side, low, n, loss, gid, pull, max_price_cents=top, fees=c.fees,
                                fair=fair, size=n, weight=pricing["kalshi_weight"], min_edge=edge, until=until,
                                volume=c.top.volume if c.top else 0.0, odds_ts=ts))
+
+    # ------------------------------------------------------------ positions
+    def _leg(self, ticker: str, side: str, n: float, cost: float) -> capital.Leg:
+        """What this position wins on. A line we can't place counts by itself, at full cost."""
+        c, m = self.known.get(ticker), self.market.get(ticker.split("-")[0], (None, {}))[1]
+        alone, kind = capital.Leg(("line", ticker), "over", 0.5, side, n, cost), m.get("kind")
+        if c is None:
+            return alone
+        if kind in ("winner", "spread"):             # both are about the home team's winning margin
+            who = "draw" if c.who == "TIE" else self.pairs.get(ticker_game(ticker), (0, {}))[1].get(c.who)
+            if not who:
+                return alone
+            if kind == "winner":
+                tie = .5 if self.leagues[c.league]["sport"] == "nfl" else None       # Kalshi splits an NFL tie
+                return capital.Leg(("margin",), {"home": "over", "away": "under", "draw": "is"}[who], 0.0,
+                                   side, n, cost, tie)
+            return capital.Leg(("margin",), "over" if who == "home" else "under",
+                               c.line if who == "home" else -c.line, side, n, cost)
+        if c.line is None:
+            return alone
+        return capital.Leg((kind, m.get("stat", "points"), c.who, c.entity if kind == "player" else ""), "over",
+                           c.line, side, n, cost)
+
+    def book_risk(self, held: dict[tuple, list]) -> tuple[dict[str, float], float]:
+        """held: (ticker, side) -> [contracts, dollars paid]. Returns (game id -> the most we can still
+        lose there, cash Kalshi keeps until the results). See capital.py for why they differ."""
+        games: dict[str, list] = {}
+        cash: dict[str, list] = {}
+        for (t, side), (n, cost) in held.items():
+            leg = self._leg(t, side, n, cost)
+            games.setdefault(ticker_game(t) or t, []).append(leg)
+            kind = self.market.get(t.split("-")[0], (None, {}))[1].get("kind")
+            back = self.cfg["capital"]["collateral_return"] and kind == "winner"
+            cash.setdefault("-".join(t.split("-")[:2]) if back else t, []).append(leg)
+        return ({g: capital.worst_case(legs) for g, legs in games.items()},
+                sum(capital.worst_case(legs) for legs in cash.values()))
 
     # ----------------------------------------------------- for run_demo.py
     def hold_together(self, want: list[Desired]) -> list[Desired]:

@@ -53,7 +53,7 @@ player lines, before the game only, on paper or Kalshi's demo site.
 | 29 | PART | Paper: only what was known then. The history study uses closing prices we wouldn't quite have had. |
 | 30 | PART | Fills use Kalshi's time. The line ahead of us uses the moment we looked. |
 | 31 | OK | Player, number, date and series must all match; doubtful ones never trade. |
-| 32 | OK | Paper runs save every raw price change: books, best prices, odds, trades (`recorder.py`). |
+| 32 | OK | Paper runs record the whole session, and `replay.py` runs it again with other settings. |
 | 33 | GAP | Not tracked. Unknown fee types are charged as the worst case. |
 | 34 | PART | Kalshi's trade list can lag, so paper looks twice. History has no line positions. |
 
@@ -79,7 +79,7 @@ player lines, before the game only, on paper or Kalshi's demo site.
 | 52 | OK | No: trades decide fills, the middle price only grades them. |
 | 53 | GAP | Orders that never filled aren't scored. |
 | 54 | OK | Same code; only the exchange behind it is swapped. |
-| 55 | GAP | One model, on the careful side. No best case and worst case. |
+| 55 | PART | One fill model, on the careful side. `replay.py` shows how settings change the result, not how other fill rules would. |
 | 56 | GAP | Unknown until there are real fills. Plan on half. |
 
 ## Statistics
@@ -100,12 +100,12 @@ player lines, before the game only, on paper or Kalshi's demo site.
 |---|---|---|
 | 68 | OK | Worst-case dollars, always one direction. |
 | 69, 70 | OK | Yes. If everything fills at once a game still loses at most $2,000. |
-| 71 | OK | $2,000 a game, a quarter of that per player, 80% of the account. |
+| 71 | OK | $2,000 a game, a quarter of that per player, 80% of the account. In the any-sport engine quiet games get less (`capital.py`). |
 | 72, 75 | N/A | One side only: no second leg to miss. |
 | 73 | OK | $2,000 a game. The bot stops at 3% down ($6,000) on the day. Games already held can still lose more. |
 | 74 | OK | The full $2,000. A good night for overs hurts most lines together. |
 | 76 | OK | Nothing rolls over; each line settles by itself. |
-| 77 | OK | Kalshi holds the full cost up front; 20% stays free. |
+| 77 | OK | Kalshi holds the full cost up front; 20% stays free. Only who-wins markets can give cash back early, and only if switched on. |
 | 78 | OK | Daily loss, 3 failed passes, a STOP file, Ctrl-C. News pauses a player or a game. |
 
 ## Live system
@@ -116,10 +116,10 @@ player lines, before the game only, on paper or Kalshi's demo site.
 | 83, 84 | OK | A failed pass pulls everything. A stale live book is never used. |
 | 85 | OK | Ctrl-C and a normal stop cancel everything. After a crash or running out of memory, orders expire within 10 minutes. |
 | 86 | OK | It asks Kalshi again until none are left, and warns if it can't confirm. |
-| 87 | OK | Stale limits, and a phone alert that arrives even if the Mac is off (`alerts.py`). |
+| 87 | OK | Stale limits, a phone alert that arrives even if the Mac is off (`alerts.py`), and messages to Discord, Slack or Telegram (`webhooks.py`). |
 | 88 | OK | Yes, from its own files plus Kalshi. |
 | 89 | OK | Decisions, orders, fills, cancels, profit: SQLite. |
-| 90 | PART | Price, reason and place in line are saved, but not joined in one record. |
+| 90 | PART | Every order, its reason for coming down, every fill and what the price did next are saved (`markout.py`), but not joined in one record. |
 
 ## Deploying capital
 | # | Status | Answer |

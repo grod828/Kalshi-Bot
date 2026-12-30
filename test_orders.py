@@ -703,6 +703,17 @@ class PlayerMarkets(unittest.TestCase):
             g.jump(self.G, f"KXNFLREC-26DEC31BALCIN-{who}-4", 3, "moved")
         self.assertEqual(g.games(), {self.G})
 
+    def test_after_a_pause_lines_come_back_one_by_one_and_stay(self):
+        a = self.line()
+        b = dataclasses.replace(a, ticker="KXNFLREC-26DEC31BALCIN-CINBROWN30-4")
+        g = self.guard()
+        g.pause(self.G, "news")
+        self.assertEqual(g.alarms(), {self.G})                   # clear the game now
+        self.now += config.NEWS_PAUSE_S + 1
+        fresh = dataclasses.replace(a, odds_ts=self.now)
+        self.assertEqual([d.ticker for d in g.allowed([fresh, b])[0]], [a.ticker])
+        self.assertEqual((g.games(), g.alarms()), ({self.G}, set()))     # b still waits; a isn't pulled again
+
     def test_a_paused_player_comes_back_on_fresh_odds(self):
         g, a = self.guard(), self.line()
         g.jump(self.G, a.ticker, 3, "moved")
@@ -735,7 +746,7 @@ class PlayerMarkets(unittest.TestCase):
                 self.now += .1
                 return me.waits % 2 == 1
         self.now, steps, live = NOW, [], Live()
-        om = mock.Mock(clock=lambda: self.now, budget=2_000)
+        om = mock.Mock(clock=lambda: self.now, budget=2_000, max_deployed=1e9)
         om.client.equity.return_value = om.day_start.return_value = 200_000
         om.sync.return_value = Snapshot()
         nap = lambda s: setattr(self, "now", self.now + s)

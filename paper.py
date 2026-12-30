@@ -27,6 +27,8 @@ from collections import defaultdict, deque
 
 import config
 import kalshi_client
+import tape
+from mapping import kalshi_game_date
 from book import Depth, depth_from_api
 from fees import WORST_CASE
 from kalshi_markets import BASES, _get
@@ -46,12 +48,17 @@ CREATE TABLE IF NOT EXISTS fills (
   id INTEGER PRIMARY KEY, ts REAL, ticker TEXT, game TEXT, side TEXT, price REAL, n REAL,
   fee REAL, fair REAL, mid REAL, odds TEXT, pull_ts REAL,
   m1 REAL, m5 REAL, m30 REAL, close_mid REAL, close_fair REAL,
-  payout REAL, settled_ts REAL
+  payout REAL, settled_ts REAL, sport TEXT, kind TEXT, sharps INT
 );
+CREATE TABLE IF NOT EXISTS marks (fill INT, minutes REAL, mid REAL, fair REAL, PRIMARY KEY (fill, minutes));
 """
 
 
 BOOK_AGE_S = 15                  # a line we only hold, with no order on it: how old its price may get
+
+
+def series_type(ticker: str) -> str:
+    return next((k for k, s in config.ALL_SERIES.items() if ticker.split("-")[0] in s), "")
 
 
 def trade_time(t: dict) -> float:
@@ -70,6 +77,10 @@ class Ledger:
         self.con = sqlite3.connect(path)
         self.con.row_factory = sqlite3.Row
         self.con.executescript(SCHEMA)
+        have = {r["name"] for r in self.con.execute("PRAGMA table_info(fills)")}
+        for col, kind in (("sport", "TEXT"), ("kind", "TEXT"), ("sharps", "INT")):
+            if col not in have:                      # a file from before these were kept
+                self.con.execute(f"ALTER TABLE fills ADD COLUMN {col} {kind}")
 
     def add(self, **row) -> None:
         self.con.execute(f"INSERT INTO fills ({','.join(row)}) VALUES ({','.join('?' * len(row))})",
@@ -88,9 +99,33 @@ class Ledger:
             for col, age, late in HORIZONS:
                 if mid is not None and r[col] is None and age <= now - r["ts"] < age + late:
                     self.con.execute(f"UPDATE fills SET {col}=? WHERE id=?", (mid, r["id"]))
+            for minutes in config.MARKOUT_MINUTES:
+                if (mid is None and fair is None) or not 0 <= now - r["ts"] - minutes * 60 < max(60, minutes * 10):
+                    continue
+                self.con.execute("INSERT OR IGNORE INTO marks VALUES (?,?,?,?)", (r["id"], minutes, mid, fair))
             self.con.execute("UPDATE fills SET close_mid=COALESCE(?,close_mid), "
                              "close_fair=COALESCE(?,close_fair) WHERE id=?", (mid, fair, r["id"]))
         self.con.commit()
+
+    def game_results(self) -> dict[str, float]:
+        """game -> dollars made or lost: the result, or Kalshi's last middle price until then."""
+        out: dict[str, float] = defaultdict(float)
+        for r in self.rows():
+            now = next((r[c] for c in ("payout", "close_mid", "mid") if r[c] is not None), r["price"])
+            out[r["game"]] += r["n"] * (now - r["price"]) - r["fee"]
+        return dict(out)
+
+    def day_summary(self, day: str) -> str:
+        """One line about fills and results of a US Eastern day ('2026-12-30'); "" if nothing happened."""
+        on = lambda ts: ts and kalshi_game_date(dt.datetime.fromtimestamp(ts, dt.timezone.utc)) == day
+        new = [r for r in self.rows() if on(r["ts"])]
+        done = [r for r in self.rows("payout IS NOT NULL") if on(r["settled_ts"])]
+        if not new and not done:
+            return ""
+        won = sum(r["n"] * (r["payout"] - r["price"]) - r["fee"] for r in done)
+        still = sum(r["n"] * r["price"] + r["fee"] for r in self.rows("payout IS NULL"))
+        return (f"{day} (paper): {len(new)} fills in {len({r['game'] for r in new})} games. "
+                f"Settled today: {len({r['game'] for r in done})} games, ${won:+,.2f}. Still open: ${still:,.0f}.")
 
     def settle(self, ticker: str, yes_value: float, now: float) -> None:
         self.con.execute("UPDATE fills SET settled_ts=?, payout=CASE side WHEN 'yes' THEN ? ELSE ? END "
@@ -117,10 +152,12 @@ class PaperExchange:
         self.seen: deque = deque(maxlen=20_000)      # trade ids already used
         self.info: dict[str, object] = {}            # ticker -> the latest quoting.Desired
         self.odds: dict[str, tuple] = {}             # ticker -> (game, fair yes, odds time)
+        self.tags: dict[str, tuple] = {}             # ticker -> (sport, kind of market, sharp books)
         self.n, self.checked = 0, 0.0
 
-    def note(self, base: list, odds: dict) -> None:
+    def note(self, base: list, odds: dict, tags: dict | None = None) -> None:
         """What the pricing pass knows; called once a pass."""
+        self.tags = tags or self.tags
         self.info.update({d.ticker: d for d in base})
         self.odds = odds
         if not base:                                 # nobody will ask for books until we quote
@@ -148,6 +185,8 @@ class PaperExchange:
         live = self.stream.books(watch) if self.stream and watch else None
         for t, b in (live or {}).items():
             self.depths[t] = depth_from_api(b)
+        if live and tape.CURRENT:                    # books we ask for are recorded as they arrive
+            tape.CURRENT.books(live)
         for i in range(0, 0 if live else len(watch), 100):
             for b in self._public("/markets/orderbooks", tickers=watch[i:i + 100])["orderbooks"]:
                 self.depths[b["ticker"]] = depth_from_api(b["orderbook_fp"])
@@ -268,14 +307,15 @@ class PaperExchange:
 
     def _fill(self, o: dict, n: float, at: float) -> None:
         d = self.info.get(o["ticker"])
-        price = o["cents"] / 100
+        price, mtype = o["cents"] / 100, series_type(o["ticker"])
+        sport, kind, sharps = self.tags.get(o["ticker"], (config.SPORT_OF.get(mtype, mtype), mtype, None))
         o["fill"], o["left"] = o["fill"] + n, round(o["left"] - n, 2)
         if o["left"] <= 0 and o["status"] == "resting":
             o["status"], o["end"] = "executed", at
         self.ledger.add(ts=at, ticker=o["ticker"], game=d.game if d else "", side=o["our_side"],
                         price=price, n=n, fee=maker_fee((d and d.fees) or WORST_CASE, price, n),
                         fair=self._fair(o["ticker"], o["our_side"]), mid=self._mid(o["ticker"], o["our_side"]),
-                        odds=self.odds_name, pull_ts=d.pull_ts if d else at)
+                        odds=self.odds_name, pull_ts=d.pull_ts if d else at, sport=sport, kind=kind, sharps=sharps)
         g = self.groups.get(o["order_group_id"])
         if g:
             g["fills"] = [f for f in g["fills"] if at - f[0] < GROUP_WINDOW_S] + [(at, n)]

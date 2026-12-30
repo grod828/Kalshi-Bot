@@ -18,6 +18,12 @@ SCHEMA = {
                                  "model_extra_cents", "model_max_sd", "model_max_sd_alone", "room_cents", "max_ladder_fix_cents",
                                  "min_price_cents", "max_price_cents")},
     "size": {k: NUM for k in ("max_line_dollars", "event_correlation", "inventory_aversion", "min_requote_ticks")},
+    "execution": {"mode": str, "record": bool, "penny": bool, "min_net_edge_cents": NUM, "toxic_ticks": NUM,
+                  "max_passive_edge_ticks": NUM, "min_order_life_s": NUM},
+    "capital": {"max_total_capital_deployed": NUM, "max_event_worst_case_loss": NUM, "min_share": NUM,
+                "volume_window_min": NUM, "collateral_return": bool},
+    "telemetry": {"markout_minutes": [NUM], "webhooks": bool, "max_messages_per_hour": NUM, "quiet_min": NUM,
+                  "daily_summary": bool, "event_loss_alert_dollars": NUM},
     "bands": {"*": [{"above": NUM, "edge": NUM, "size": NUM, "state": str}]},
     "safety": {k: NUM for k in ("open_hours", "cutoff_s", "steam_cents", "steam_window_s", "pulled_share",
                                 "calm_polls", "forget_after_min", "max_book_gap_cents", "failures_to_halt",
@@ -71,6 +77,13 @@ def check(s: dict) -> dict:
         raise BadSettings("feed.devig: power or multiplicative")
     if s["pricing"]["kalshi_weight"] > 1 or s["safety"]["pulled_share"] > 1:
         raise BadSettings("kalshi_weight and pulled_share go from 0 to 1")
+    if s["execution"]["mode"] != "shadow":
+        raise BadSettings("execution.mode: only 'shadow' exists (real prices, pretend orders). "
+                          "This bot has no real-money mode")
+    if s["execution"]["min_order_life_s"] >= s["feed"]["max_quote_age_s"]:
+        raise BadSettings("execution.min_order_life_s must be below feed.max_quote_age_s, or nothing is ever placed")
+    if not 0 < s["capital"]["min_share"] <= 1:
+        raise BadSettings("capital.min_share: more than 0, at most 1 (1 gives every line full size)")
     if not 60 <= s["safety"]["cutoff_s"]:
         raise BadSettings("safety.cutoff_s: at least 60, so nothing rests into live play")
     unknown = set(s["feed"]["stand_ins"]) - set(s["feed"]["books"])
