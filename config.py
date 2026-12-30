@@ -211,7 +211,14 @@ FILL_SHARE = 0.05
 # caution of someone maximizing long-run growth. 1 = that amount, 0 = off.
 INVENTORY_AVERSION = 1.0
 EVENT_CORRELATION = 0.0          # share of what we hold elsewhere in the same game that counts too
-                                 # (--universal sets it from config.yaml)
+                                 # (--universal sets it from config.yaml, and the five below)
+PENNY = True                     # bid 1c above the best rival when our limits allow; False: only match it
+MIN_NET_EDGE = 0.0               # dollars a contract after fees: no order ever rests with less than this
+TOXIC_TICKS = 0                  # fair value fell this many cents since we placed an order: it loses
+                                 # the leeway orders in line get, and must earn our full edge. 0: off
+MIN_LIFE_S = 0                   # no new order on odds that will be too old within this many seconds
+HOLD_TICKS = 0                   # tied for best: keep our place in line until fair value has risen by
+                                 # more than this many cents, instead of paying 1c more. 0: off
 # What resting sellers of the over really kept, dollars a contract after fees, against the last
 # pre-game price: scout.py, 32 games each to Dec 28, 2026. Averaged with our own edge to decide
 # which lines get the money first; it never changes a price. Unlisted: our own edge alone.
@@ -259,6 +266,17 @@ ALERT_SERVER = os.getenv("ALERT_SERVER", "https://ntfy.sh")
 
 # ---- Raw prices kept for later study (recorder.py), paper runs only ----
 RECORD_FILE = os.getenv("RECORD_FILE", "market_data.sqlite")    # "off": keep nothing
+TAPE_DIR = os.getenv("TAPE_DIR", "tapes")        # whole sessions, for replay.py; "off": none
+
+# ---- Results and messages (markout.py, webhooks.py); --universal sets these from config.yaml ----
+MARKOUT_MINUTES = (1, 5, 30)     # after a fill, look at the price again this much later
+WEBHOOK_FILE = "webhooks.txt"    # one Discord, Slack or Telegram address per line. They're passwords:
+                                 # the file stays out of GitHub. Or set WEBHOOK_URL
+WEBHOOKS_ON = True
+WEBHOOK_HOURLY = 20              # most messages in an hour
+WEBHOOK_QUIET_MIN = 10           # least time between two messages about the same kind of thing
+EVENT_LOSS_ALERT = 1000          # dollars lost in one game, settled or at Kalshi's current price
+DAILY_SUMMARY = True
 
 # ---- Refresh loop (run_phase1.py --loop) ----
 # A pass STARTS every LOOP_SECONDS (fixed schedule, not sleep-after-pass).

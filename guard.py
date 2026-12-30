@@ -36,9 +36,10 @@ def player_of(ticker: str) -> str | None:
 
 
 class Guard:
-    def __init__(self, budget: float, clock=time.time, log=lambda game, what, detail: None):
+    def __init__(self, budget: float, clock=time.time, log=lambda game, what, detail, code="": None):
         self.budget, self.clock, self.log = budget, clock, log
         self.paused: dict = {}                       # game or (game, player) -> latest alarm
+        self.code: dict = {}                         # the same -> what set it off, for the records
         self.jumped: deque = deque()                 # (ts, game, player) of recent price jumps
         self.posted: dict[str, int] = {}             # game -> lines we had up
         self.mids: dict[str, deque] = defaultdict(deque)     # ticker -> (ts, price)
@@ -46,20 +47,30 @@ class Guard:
         self.held: dict[str, float] | None = None    # ticker -> contracts at the last check
         self.odds: dict[str, tuple] = {}             # ticker -> (game, fair, odds time)
 
-    def pause(self, game: str, why: str, player: str | None = None) -> None:
+    def pause(self, game: str, why: str, player: str | None = None, code: str = "KALSHI_JUMP") -> None:
         key = (game, player) if player else game
         if key not in self.paused:
-            self.log(game, "PAUSED", f"{player} only: {why}" if player else why)
+            self.log(game, "PAUSED", f"{player} only: {why}" if player else why, code)
+            self.code[key] = code
         self.paused[key] = self.clock()
+
+    def reason(self, d: Desired) -> str:
+        """Why this line may not rest now, as a code."""
+        return next((self.code[k] for k in (d.game, (d.game, player_of(d.ticker))) if k in self.paused), "STALE_FEED")
 
     def games(self) -> set[str]:
         return {k for k in self.paused if isinstance(k, str)}
+
+    def alarms(self) -> set[str]:
+        """Games to clear of every order now. Later in a pause lines come back one by one, as each
+        gets fresh odds; clearing the game then would cancel those again at every check."""
+        return {g for g in self.games() if self.clock() - self.paused[g] < config.NEWS_PAUSE_S}
 
     def summary(self) -> str:
         g, p = len(self.games()), len(self.paused) - len(self.games())
         return ", ".join(f"{n} {w}{'s' if n > 1 else ''}" for n, w in ((g, "game"), (p, "player")) if n)
 
-    def jump(self, d_game: str, ticker: str, cents: float, why: str) -> None:
+    def jump(self, d_game: str, ticker: str, cents: float, why: str, code: str = "KALSHI_JUMP") -> None:
         """A price moved: stop the player, or the game if it's big or widespread."""
         now, player = self.clock(), player_of(ticker)
         while self.jumped and now - self.jumped[0][0] > config.NEWS_WINDOW_S:
@@ -69,7 +80,7 @@ class Guard:
         players = {p for _, g, p in self.jumped if g == d_game}
         whole = (not player or cents >= config.NEWS_GAME_JUMP_CENTS - 1e-9
                  or len(players) >= config.NEWS_GAME_PLAYERS)
-        self.pause(d_game, why, None if whole else player)
+        self.pause(d_game, why, None if whole else player, code)
 
     # ----------------------------------------------------------------- alarms
     def watch_books(self, base: list[Desired], depths: dict[str, Depth], snap) -> None:
@@ -105,12 +116,13 @@ class Guard:
             gone = [t for t in was if t not in odds]
             moved = [(abs(odds[t][1] - o[1]), t) for t, o in was.items() if t in odds]
             if len(gone) * 2 >= len(was) > 0:
-                self.pause(game, f"the sportsbooks took down {len(gone)} of {len(was)} lines")
+                self.pause(game, f"the sportsbooks took down {len(gone)} of {len(was)} lines",
+                           code="NEWS_SUSPENDED")
             else:
                 for by, t in sorted(moved, reverse=True):
                     if by >= config.NEWS_ODDS_MOVE - 1e-9:
                         self.jump(game, t, by * 100, f"the fair price moved {was[t][1] * 100:.1f}c to "
-                                                     f"{odds[t][1] * 100:.1f}c on {t}")
+                                                     f"{odds[t][1] * 100:.1f}c on {t}", "STEAM_MOVE")
 
     def watch_fills(self, snap, game_of) -> None:
         now = self.clock()
@@ -126,7 +138,8 @@ class Guard:
             lines = {f[2] for f in self.fills if f[1] == game}
             dollars = sum(f[3] for f in self.fills if f[1] == game)
             if len(lines) >= max(config.FILL_LINES, config.FILL_LINES_SHARE * self.posted.get(game, 0)) or dollars >= config.FILL_BURST_FRAC * self.budget:
-                self.pause(game, f"{len(lines)} lines (${dollars:,.0f}) filled within {config.FILL_WINDOW_S}s")
+                self.pause(game, f"{len(lines)} lines (${dollars:,.0f}) filled within {config.FILL_WINDOW_S}s",
+                           code="FAST_FILLS")
                 self.fills = deque(f for f in self.fills if f[1] != game)
 
     # ---------------------------------------------------------------- verdict

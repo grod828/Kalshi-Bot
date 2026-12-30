@@ -17,14 +17,15 @@ from collections import deque
 import settings
 from oracle import Game
 
-NO_ORDERS = ("NEWS_SUSPENDED", "STALE_HALTED", "PRE_MATCH_CLOSED")
+NO_ORDERS = {"NEWS_SUSPENDED": "NEWS_SUSPENDED", "STALE_HALTED": "STALE_FEED",      # state -> why orders were
+             "PRE_MATCH_CLOSED": "PRE_MATCH_CUTOFF"}                               # cancelled, as a code
 MAIN = ("winner", "winner3", "spread", "total")
 
 
 class Watch:
-    def __init__(self, cfg: dict, bands: list[dict]):
-        self.cfg, self.rows = cfg["safety"], bands
-        self.state, self.why = "ACTIVE", ""
+    def __init__(self, cfg: dict, bands: list[dict], changed=lambda was, state, why: None):
+        self.cfg, self.rows, self.changed = cfg["safety"], bands, changed
+        self.state, self.why = "", ""                # not looked at yet
         self.closed, self.suspended = False, ""
         self.calm = 0
         self.known: dict[tuple, float] = {}          # (market, sharp book) -> last seen open
@@ -36,6 +37,8 @@ class Watch:
         return self._go("PRE_MATCH_CLOSED", why)
 
     def _go(self, state: str, why: str = "") -> str:
+        if state != self.state:
+            self.changed(self.state, state, why)     # kept for the records: order_manager.record_states
         self.state, self.why = state, why
         return state
 

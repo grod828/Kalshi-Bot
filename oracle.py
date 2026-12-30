@@ -48,6 +48,7 @@ class Rung:
     lead: float                  # the same from the sharp books alone (or their stand-ins)
     weight: float
     ts: float                    # the oldest price behind it
+    sharps: int = 0              # how many of the sharp books are in it
 
 
 @dataclass
@@ -137,10 +138,11 @@ def _settle(raw: Raw, kind: str, cfg: dict) -> Market:
             m.flag = m.flag or "no two books agree"
             return m
         ts = min(raw.ts[o, b] for o in want for b in keep)
+        sharps = len(keep & set(sharp))
         for o in want:
             here = {b: fair[o][b] for b in keep}
             ahead = {b: p for b, p in here.items() if b in lead}
-            m.outcomes[o] = Rung(_average(here, books), _average(ahead or here, books), 1.0, ts)
+            m.outcomes[o] = Rung(_average(here, books), _average(ahead or here, books), 1.0, ts, sharps)
         return m
 
     power: dict[str, list[float]] = {}
@@ -167,7 +169,8 @@ def _settle(raw: Raw, kind: str, cfg: dict) -> Market:
             continue
         ahead = {b: p for b, p in here.items() if b in lead}
         lines.append((line, Rung(_average(here, books), _average(ahead or here, books),
-                                 sum(books[b]["weight"] for b in here), min(raw.ts[line, b] for b in here))))
+                                 sum(books[b]["weight"] for b in here), min(raw.ts[line, b] for b in here),
+                                 len(set(here) & set(sharp)))))
     if m.disputed:
         main = min(fair_at, key=lambda x: abs(_average(fair_at[x], books) - .5))
         if main in m.disputed or len(m.disputed) > len(fair_at) / 3:

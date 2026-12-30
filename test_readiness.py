@@ -167,11 +167,11 @@ class Sunday(unittest.TestCase):
                 asked.append(set(tickers))
                 return {t: Depth() for t in tickers}
         om = mock.Mock(client=Ex(), pulled_by_kalshi={}, clock=time.time, budget=2000, account_cap=1e9,
-                       halted={}, check=None)
+                       halted={}, check=None, unpriced={}, codes={}, shares={})
         om.sync.return_value, om.pull.return_value = Snapshot(), 0
-        guard = mock.Mock(paused={})
+        guard = mock.Mock(paused={}, code={})
         guard.allowed.side_effect = lambda b: (b, [])
-        guard.games.return_value = set()
+        guard.alarms.return_value = set()
         run_demo.step(om, guard, base, {}, None, {})
         placed = {d.ticker for d in om.reconcile.call_args[0][0]}
         self.assertEqual(len(asked[0]), 100)
