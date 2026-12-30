@@ -51,6 +51,7 @@ python run_phase1.py --live
 | NFL first TD | Circa only | yes | yes, one sharp book (no D/ST or "no TD" outcomes) |
 | NFL anytime TD | Pinnacle, Circa (both sides) | yes | yes |
 | Soccer total corners | **none**, in any league (rechecked Dec 30) | yes (Bundesliga: no FanDuel) | from FanDuel only |
+| Soccer goalscorers | **none** in the leagues we checked (Dec 30) | yes | from FanDuel only |
 
 - Quote timestamps are SGO's `lastUpdatedAt`, which means "last confirmed" (live check:
   130 of 130 available FanDuel prices had the same 9-second age), so the
@@ -59,7 +60,8 @@ python run_phase1.py --live
   plan (Dec 2026) has FanDuel and DraftKings only (no Pinnacle, Circa or BookMaker), and
   Champions League and MLS but **not** EPL, La Liga, Serie A, Bundesliga or Ligue 1. It
   allows 10 requests a minute and 2,500 games a month, so don't use `--loop` on it. A run
-  stops after `SGO_MAX_GAMES` (500) games.
+  stops after `SGO_MAX_GAMES` (500) games: raise it on a paid plan, because seven soccer
+  games read every minute use 420 an hour.
 - **One game cheaply:** `--today` asks only for games on today's Eastern date.
 
 ```
@@ -300,6 +302,7 @@ What it does: devigs Pinnacle/Circa/BookMaker (mock feed), builds weighted conse
 - `paper.py` — paper trading on real market data: simulated fills, profit log, report
 - `guard.py` — news protection: what pauses a game, and the account-wide limits
 - `top_of_book.py` — moves each order to the front of the line, within its price range
+- `kalshi_only.py` — prices soccer from Kalshi alone (`--kalshi-only`, paper trading only)
 - `practice.py` — made-up FanDuel corners odds for exercising the order code
 - `kalshi_markets.py` — live Kalshi market discovery (public, read-only) → `MarketKey`s
 - `main.py` — the demo
@@ -361,6 +364,35 @@ leaves enough edge to post.
   each dollar should earn most: edge (half ours, half what that bet type really paid) times
   likely fills (5% of what the line has traded). At most a quarter of it rides on one player,
   whose lines win and lose together.
+
+**Soccer** (`--soccer`): anytime goalscorers (1+, 2+ and 3+ goals) and total corners in the
+Premier League, La Liga, Champions League, Serie A, Bundesliga and Ligue 1, plus MLS
+goalscorers. Always selling the over.
+- **Goalscorers open late.** Kalshi lists them about an hour before kickoff (75 games checked),
+  after the lineups are out. Start the bot earlier and it picks them up within about two minutes.
+- Priced like the NFL player lines: half Kalshi's middle price, half FanDuel's at exactly the same
+  number. FanDuel's padding on goalscorers hasn't been measured, so it uses the NFL curve.
+- A player who never comes on settles at the price before kickoff, not at zero.
+- Goalscorers and corners in one game share its $2,000. A price jump on a scorer pauses that player.
+- **`--kalshi-only`** (paper only) needs no odds plan: fair value is Kalshi's own middle price, and
+  the bot only posts where the gap between buyers and sellers pays 0.25¢. Nothing warns it when
+  Kalshi itself is wrong, so use real odds once the plan has the league.
+
+What sellers of the over kept in the last hour before kickoff, against the last price before it
+(`scout.py`, games to Dec 29, 2026):
+
+| Market | Games | Kept per contract | Likely range |
+|---|---|---|---|
+| Premier League goalscorers | 39 | +0.30¢ | +0.17 to +0.45 |
+| ...priced under 5¢ | 40 | +0.66¢ | +0.43 to +0.89 |
+| ...5 to 15¢ | 40 | +0.57¢ | +0.31 to +0.90 |
+| ...15 to 30¢ | 40 | +0.16¢ | -0.12 to +0.51 |
+| ...30¢ and up | 27 | -0.05¢ | -0.34 to +0.27 |
+| La Liga corners | 40 | +0.38¢ | +0.06 to +0.69 |
+| Premier League corners | 40 | +0.02¢ | -0.31 to +0.42 |
+
+The price bands are for 1+ goal, and were looked at after the fact. So the money goes to longshots first (`GOAL_EDGE`), but
+each one ties up 85 to 98¢ to earn about half a cent, and one that scores loses all of it.
 
 **Holding more costs more.** Each contract held on a player (or a corners game) raises the edge
 we ask for on the rest by p × (1 − p) ÷ bankroll: Avellaneda-Stoikov's inventory shift, with the
@@ -452,6 +484,8 @@ is sent: `paper.py` stands in for Kalshi's order API and only reads public data.
 
 ```bash
 ODDS_VENDOR=sportsgameodds python run_demo.py --paper --nfl     # real odds
+ODDS_VENDOR=sportsgameodds SGO_MAX_GAMES=100000 python run_demo.py --paper --soccer
+python run_demo.py --paper --soccer --kalshi-only               # no odds plan needed
 python run_demo.py --report                                     # results so far
 ```
 

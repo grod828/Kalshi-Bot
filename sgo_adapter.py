@@ -19,6 +19,8 @@ Coverage per SGO's own market table (Nov 2026), sharps = Pinnacle/Circa/BookMake
                 stay unmatched and the devigged field slightly overstates players.
   Corners       cornerKicks-all ou: NO sharp book in any league -> corners
                 can't get a fair value from SGO (they map, but never price).
+  Goalscorers   points-PLAYER_ID yn (1+) and ou (2+, 3+): FanDuel and DraftKings in
+                every league we trade; no Pinnacle, Circa or BookMaker (Dec 30, 2026).
 
 Freshness: BookQuote.ts is SGO's per-book `lastUpdatedAt` (the older side of a
 two-sided line). Live check, Dec 24 2026: all 130 available FanDuel prices in two
@@ -52,6 +54,7 @@ from pricing import BookQuote
 BOOK_MAP = {"bookmakereu": "bookmaker"}
 SGO_BOOK = {v: k for k, v in BOOK_MAP.items()}
 
+SOCCER = ["EPL", "LA_LIGA", "IT_SERIE_A", "BUNDESLIGA", "FR_LIGUE_1", "UEFA_CHAMPIONS_LEAGUE"]
 # market type -> (SGO leagues, oddIDs to request; opposing sides come along)
 MARKETS = {
     "mlb_hr": (["MLB"], ["batting_homeRuns-PLAYER_ID-game-yn-yes"]),
@@ -61,8 +64,9 @@ MARKETS = {
     "nfl_attd": (["NFL"], ["touchdowns-PLAYER_ID-game-yn-yes"]),
     "nfl_multi_td": (["NFL"], ["touchdowns-PLAYER_ID-game-ou-over"]),
     "nfl_rec": (["NFL"], ["receiving_receptions-PLAYER_ID-game-ou-over"]),
-    "corners": (["EPL", "LA_LIGA", "IT_SERIE_A", "BUNDESLIGA", "FR_LIGUE_1",
-                 "UEFA_CHAMPIONS_LEAGUE"], ["cornerKicks-all-game-ou-over"]),
+    "corners": (SOCCER, ["cornerKicks-all-game-ou-over"]),
+    "soccer_goal": (SOCCER + ["MLS"], ["points-PLAYER_ID-game-yn-yes"]),        # "points" are goals
+    "soccer_multi_goal": (SOCCER + ["MLS"], ["points-PLAYER_ID-game-ou-over"]),
 }
 # (statID, betTypeID) -> market type; first TD only uses the yes side
 STAT_TYPE = {
@@ -74,6 +78,8 @@ STAT_TYPE = {
     ("touchdowns", "ou"): "nfl_multi_td",
     ("receiving_receptions", "ou"): "nfl_rec",
     ("cornerKicks", "ou"): "corners",
+    ("points", "yn"): "soccer_goal",             # soccer only, see parse_events
+    ("points", "ou"): "soccer_multi_goal",
 }
 YES_SIDES, NO_SIDES = {"yes", "over"}, {"no", "under"}
 
@@ -82,7 +88,7 @@ YES_SIDES, NO_SIDES = {"yes", "over"}, {"no", "under"}
 REQUEST_PARAMS = ("leagueID", "oddsAvailable", "started", "oddID", "includeOpposingOdds",
                   "bookmakerID", "includeAltLines", "startsBefore", "limit", "cursor")
 RESPONSE_FIELDS = (            # path inside one event; {} = any key, [] = any item
-    ("eventID",), ("status", "startsAt"), ("status", "started"), ("status", "cancelled"),
+    ("eventID",), ("leagueID",), ("status", "startsAt"), ("status", "started"), ("status", "cancelled"),
     ("teams", "home", "names", "long"), ("teams", "away", "names", "long"),
     ("players", "{}", "name"),
     ("odds", "{}", "statID"), ("odds", "{}", "statEntityID"), ("odds", "{}", "periodID"),
@@ -148,6 +154,8 @@ def parse_events(events: list[dict], fetched_at: float | None = None,
         for odd in (ev.get("odds") or {}).values():
             mtype = STAT_TYPE.get((odd.get("statID"), odd.get("betTypeID")))
             side = odd.get("sideID")
+            if mtype in config.GOAL_TYPES and ev.get("leagueID") not in SOCCER + ["MLS"]:
+                continue                                # points in other sports aren't goals
             if not mtype or odd.get("periodID") != "game" or odd.get("started"):
                 continue
             if mtype == "nfl_first_td" and side != "yes":
@@ -174,8 +182,8 @@ def parse_events(events: list[dict], fetched_at: float | None = None,
                     line = _line(e) if ladder else None
                     if odds is None or (ladder and line is None):
                         continue
-                    if mtype == "nfl_multi_td" and line < 1:
-                        continue                        # the same bet as anytime TD
+                    if mtype in config.MULTI_TYPES and line < 1:
+                        continue                        # the same bet as the 1+ line
                     vid = f"sgo:{eid}:{mtype}:{ent}:{line}"
                     markets.setdefault(vid, MarketKey(mtype, entity, line, date, event_id=eid,
                                                        start_ts=start))
