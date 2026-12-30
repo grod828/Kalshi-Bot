@@ -406,8 +406,8 @@ def report(ledger: Ledger) -> str:
         less = lambda col: lambda r: None if r[col] is None else r[col] - cost(r)
         done = [r for r in rows if r["payout"] is not None]
         still = [r for r in rows if r["payout"] is None]
-        out.append(f"--- PAPER RESULTS, {odds} odds ---")
-        if odds == "practice":
+        out.append(f"--- PAPER RESULTS: {odds} ---")
+        if odds.startswith("practice"):
             out.append("PRACTICE ODDS are made up from Kalshi's own prices: this says nothing about profit.")
         out.append(f"{len(rows)} fills, {sum(r['n'] for r in rows):,.0f} contracts, "
                    f"${sum(r['n'] * r['price'] for r in rows):,.2f} paid, "

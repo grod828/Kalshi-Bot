@@ -67,8 +67,8 @@ SHARP_FIRST = True
 # when it stands alone, still uses "multiplicative": power would flip which corners
 # lines we post (see README), so that's a decision to make on results.
 DEVIG = "power"
-# Quote rule overrides per market type (quoting.Config fields). The 2c min_edge
-# floor is NOT overridden anywhere: it applies to every market.
+# Quote rule overrides per market type (quoting.Config fields). The min_edge floor
+# is the same for every market: 2c, or TOP_MIN_EDGE when run_demo.py trades.
 #   improvement       cents the Kalshi counterparty must beat FanDuel by
 #   improvement_rel   share of FanDuel's price they must beat it by
 #   improvement_odds  American-odds points they must beat it by (3: +100 -> +103)
@@ -134,6 +134,11 @@ ORDER_TTL_S = 600                # every order expires by itself after this, or 
 ORDER_RENEW_S = 120              # replace an order this close to its own expiry
 DEMO_LOOP_SECONDS = 60           # full pricing pass; the free odds plan can't take a 10s loop
 BOOK_SECONDS = 2                 # between passes: re-read Kalshi's books, stay first in line
+# Every order is at the top of Kalshi's book or not there at all (top_of_book.py). To be
+# first more often, run_demo.py bids down to this edge after fees instead of
+# quoting.Config.min_edge's 2c: on Ravens-Bengals (Dec 30, 2026) none of 21 lines left 2c
+# at the top, and 4-5 broke even. Below 0 the average fill loses money. --min-edge sets it.
+TOP_MIN_EDGE = 0.0
 LEAD_SLACK_CENTS = 1             # leading by this much more than needed isn't worth a reprice
 MAX_FAILED_PASSES = 3            # failed passes in a row before the bot stops
 MAX_DAILY_LOSS = 0.15            # stop if equity falls this far from the day's first reading

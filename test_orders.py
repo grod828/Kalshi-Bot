@@ -472,7 +472,8 @@ class TopOfBook(Base):
         self.assertEqual(self.tick(n40=10)[:2], (41, "first"))
         self.assertEqual(self.tick(n42=10)[:2], (43, "first"))
         self.assertEqual(self.tick(n44=10)[:2], (44, "tied"))
-        self.assertEqual(self.tick(n45=10)[:2], (40, "behind"))
+        self.assertEqual(self.tick(n45=10)[:2], ([], "out"))        # never waits behind anyone
+        self.assertEqual(self.tick(n40=10)[:2], (41, "first"))
 
     def test_never_outbids_itself(self):
         self.tick(n41=10)
@@ -492,7 +493,7 @@ class TopOfBook(Base):
 
     def test_never_reaches_the_ask(self):
         self.assertEqual(self.tick(n41=10, y58=10)[:2], (41, "tied"))   # NO ask is 42
-        self.assertEqual(self.tick(n39=10, y60=10)[2]["placed"], 0)     # ask 40: would fill at once
+        self.assertEqual(self.tick(n39=10, y60=10)[1], "out")           # ask 40: would fill at once
         self.assertEqual(self.ex.live(), [])
 
     def test_paying_more_never_risks_more(self):
@@ -597,7 +598,7 @@ class News(Base):
     def test_slow_drift_is_not_news(self):
         for i in range(6):
             self.quiet(no=39 + i, yes=59 - i)                       # 1c every ~3 minutes
-            self.base = [dataclasses.replace(d, odds_ts=self.now + 170) for d in self.base]
+            self.base = [dataclasses.replace(d, odds_ts=self.now + 170, max_price_cents=50) for d in self.base]
             self.assertEqual(self.tick(170), 2)
 
     def test_bids_disappearing_is_news(self):
@@ -691,6 +692,7 @@ class News(Base):
         self.tick()
         self.ex.groups.clear()
         self.ex.fail["POST /portfolio/events"] = [400]
+        self.quiet(no=37)
         self.base = [want(T1, price=38), want(T2)]
         self.tick()
         self.assertEqual(self.tick(61), 2)
@@ -774,6 +776,17 @@ class PricingPass(unittest.TestCase):
         fair_no = 1 - BookQuote("fanduel", 100, -150).fair_yes()
         self.assertGreaterEqual(fair_no - d.loss_at(d.max_price_cents), .02)        # the most we'd pay
         self.assertLess(fair_no - d.loss_at(d.max_price_cents + 1), .02)
+
+    def test_demo_and_paper_bid_down_to_break_even(self):
+        out, con = [], open_db(":memory:")
+        self.addCleanup(con.close)
+        key = MarketKey("corners", "26DEC26AVLLEE", "", 10.0, start_ts=time.time() + 3600)
+        quotes = {"v": {"fanduel": BookQuote("fanduel", 100, -150, ts=time.time())}}
+        run_audit_pass(match_markets({T2: key}, {"v": key}), {T2: key}, quotes, run_demo.strategy(), con,
+                       vendor_markets={"v": key}, desired=out)
+        fair_no = 1 - BookQuote("fanduel", 100, -150).fair_yes()
+        self.assertGreaterEqual(fair_no - out[0].loss_at(out[0].max_price_cents), 0)
+        self.assertLess(fair_no - out[0].loss_at(out[0].max_price_cents + 1), 0)
 
     def test_held_contracts_shrink_the_order(self):
         _, (full,) = self.run_pass()

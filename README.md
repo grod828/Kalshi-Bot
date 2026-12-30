@@ -338,10 +338,18 @@ smaller size is a decrease, so it keeps its place in line.
 
 **Staying first in line** (`top_of_book.py`): every 2 seconds between passes the bot
 re-reads the full order books and moves each order to 1¢ above the best competing bid.
-- The normal price (FanDuel + 3 points) is the least it bids; the most is whatever still
-  keeps the 2¢ minimum edge after fees. So leading costs edge, down to 2¢.
-- It ties the best bid when going 1¢ higher would cross the book or break the minimum. If
-  a rival is past our limit it waits at the normal price ("behind").
+- **Every order is at the top or not there at all.** If being first would cost too much,
+  the line is left out; nothing ever waits behind someone else.
+- The least it bids is the normal price (FanDuel + 3 points). The most is break-even against
+  fair value after fees (`TOP_MIN_EDGE`, or `--min-edge 1` for 1¢, and so on). The 2¢ floor
+  still applies to the research tools, but not here: on Ravens at Bengals (Dec 30) none of
+  21 lines left 2¢ at the top, and 4 or 5 broke even.
+- It ties the best bid when buyers and sellers are only 1¢ apart: 1¢ more would trade at once.
+- The +1¢ for player props in the last 4 hours is off here, because it would leave almost
+  nothing to quote when most people trade. News protection covers that risk instead.
+- **What it costs:** on 84 touchdown lines in 14 games (Dec 25–28), selling at the top of the
+  book ended up 0.7¢ behind the last price before kickoff, on average. So break-even on paper
+  may lose a little in practice. Paper trading labels its results by floor, to compare them.
 - It removes its own orders from the book first, so it never outbids itself, and comes
   back down when rivals leave. A higher price buys fewer contracts, never more risk.
 
