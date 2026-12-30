@@ -9,6 +9,7 @@
                                           add --nfl for touchdowns
   python run_demo.py --report             what paper trading has made so far
 
+  --min-edge C      least edge after fees, in cents, for being first in line (default 0)
   --passes N        stop after N passes        --interval S    seconds between passes
   --open-hours H    quote games up to H hours away (default 12); the kickoff pull
                     can't be changed           --max N         most contracts per line,
@@ -49,6 +50,15 @@ class Stop(Exception):
     """A reason to pull everything and exit."""
 
 
+def strategy() -> StratConfig:
+    return StratConfig(min_edge=config.TOP_MIN_EDGE)
+
+
+def in_line(places: dict) -> str:
+    return (f"{places['first']} first in line, {places['tied']} tied for first"
+            + (f", {places['out']} left out (no room to be first within our limits)" if places["out"] else ""))
+
+
 def plan(vendor, snap: Snapshot, con, env: str = "demo") -> tuple[list, dict]:
     """One pricing pass on the demo (paper: real) site's markets -> (the orders we want, before
     top_of_book.py moves them to the front of the line; every line's odds, for guard.py)."""
@@ -58,7 +68,7 @@ def plan(vendor, snap: Snapshot, con, env: str = "demo") -> tuple[list, dict]:
         kalshi, (markets, quotes) = k.result(), v.result()
     desired: list = []
     odds: dict = {}
-    run_audit_pass(match_markets(kalshi, markets), kalshi, quotes, StratConfig(), con,
+    run_audit_pass(match_markets(kalshi, markets), kalshi, quotes, strategy(), con,
                    fees_by_ticker=demo.fees, vendor_markets=markets, books=demo.books,
                    filled=snap.filled, risk_used=snap.risk, desired=desired, odds=odds)
     return desired, odds
@@ -125,7 +135,7 @@ def trade(om: OrderManager, make_plan, passes: int | None, interval: float,
                 snap, did, places = step(om, guard, base, filled_at_plan, max_contracts)
                 om.log(f"pass {n}: equity ${equity:,.2f}, " + ", ".join(f"{v} {k}" for k, v in did.items()))
                 if base:
-                    om.log("        " + ", ".join(f"{v} {k}" for k, v in places.items()) + " in line"
+                    om.log("        " + in_line(places)
                            + (f"; {len(guard.paused)} games paused" if guard.paused else ""))
                 if snap.filled:
                     om.log(f"        holding {sum(snap.filled.values()):g} contracts on {len(snap.filled)} "
@@ -170,7 +180,7 @@ def terminate(*_):
 def run_paper(vendor, con, a) -> None:
     """The same loop on Kalshi's real market data, filling from its real trades."""
     ledger, cfg = paper.Ledger(), StratConfig()
-    ex = paper.PaperExchange(ledger, cfg.bankroll, "practice" if a.practice else config.VENDOR)
+    ex = paper.PaperExchange(ledger, cfg.bankroll, ("practice" if a.practice else config.VENDOR) + f", {a.min_edge:g}c floor")
     om = OrderManager(kalshi_client.DemoClient("paper", "", transport=ex), "paper_orders.sqlite",
                       budget=cfg.event_budget)
 
@@ -204,7 +214,13 @@ def main() -> None:
     ap.add_argument("--interval", type=float, default=config.DEMO_LOOP_SECONDS)
     ap.add_argument("--open-hours", type=float)
     ap.add_argument("--max", type=int, help="most contracts per line, filled ones included")
+    ap.add_argument("--min-edge", type=float, default=config.TOP_MIN_EDGE * 100, metavar="CENTS",
+                    help="least edge after fees to be first (default %(default)g; 2 = the old floor)")
     a = ap.parse_args()
+    config.TOP_MIN_EDGE = a.min_edge / 100
+    # The +1c for player props near kickoff would empty the book just when most people
+    # trade. guard.py watches for news every 2 seconds instead.
+    config.LINEUP_WINDOW_EXTRA_EDGE = 0.0
     if a.dry and a.paper:
         ap.error("--dry shows the plan once, --paper keeps trading: choose one")
     if a.report:
@@ -247,7 +263,7 @@ def main() -> None:
                   f"${d.risk:,.0f}, book {top.bid}/{top.ask}, our range {was.price_cents}-"
                   f"{max(was.max_price_cents, was.price_cents)}c: {d.note}")
         print(f"{len(want)} orders on {len({d.game for d in want})} games: "
-              + ", ".join(f"{v} {k}" for k, v in places.items()) + " in line. Nothing was sent.")
+              + in_line(places) + ". Nothing was sent.")
         return
     if a.paper:
         run_paper(vendor, con, a)
