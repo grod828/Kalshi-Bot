@@ -1,5 +1,7 @@
 """Order handling against a fake exchange. No network, no key."""
 import base64
+import dataclasses
+import math
 import os
 import tempfile
 import time
@@ -10,8 +12,9 @@ import config
 import kalshi_client
 import practice
 import run_demo
+import top_of_book
 from audit import game_id, open_db, run_audit_pass
-from book import from_market
+from book import Depth, from_market
 from kalshi_client import ApiError, DemoClient, order_body, sign
 from mapping import MarketKey, match_markets
 from order_manager import OrderManager, Snapshot, ticker_game
@@ -34,6 +37,7 @@ class FakeExchange:
         self.on_cancel = None        # runs just before a cancel is processed
         self.hidden = set()          # order ids that reads can't see yet
         self.positions = []
+        self.rivals = {}             # ticker -> {"yes": {cents: size}, "no": {...}}, others' bids
 
     def fill(self, oid, n):
         o = self.orders[oid]
@@ -50,6 +54,17 @@ class FakeExchange:
                 "fill_count_fp": f"{o['fill']:.2f}", "remaining_count_fp": f"{o['left']:.2f}",
                 "initial_count_fp": o["count"]}
 
+    def book(self, ticker):
+        """Everyone's bids, ours merged in, as Kalshi shows them."""
+        sides = {s: dict(self.rivals.get(ticker, {}).get(s, {})) for s in ("yes", "no")}
+        for o in self.live():
+            if o["ticker"] == ticker:
+                yes = round(float(o["price"]) * 100)
+                s, c = ("yes", yes) if o["side"] == "bid" else ("no", 100 - yes)
+                sides[s][c] = sides[s].get(c, 0) + o["left"]
+        return {f"{s}_dollars": [[f"{c / 100:.4f}", f"{n:.2f}"] for c, n in sorted(v.items())]
+                for s, v in sides.items()}
+
     def live(self):
         return [o for o in self.orders.values() if o["status"] == "resting"]
 
@@ -63,6 +78,9 @@ class FakeExchange:
             return 200, {"balance_dollars": str(self.cash), "portfolio_value_dollars": "0"}
         if path == "/portfolio/positions":
             return 200, {"market_positions": self.positions, "cursor": ""}
+        if path == "/markets/orderbooks":
+            return 200, {"orderbooks": [{"ticker": t, "orderbook_fp": self.book(t)}
+                                        for t in params["tickers"]]}
         if path == "/portfolio/orders":
             rows = [o for o in self.orders.values() if o["id"] not in self.hidden
                     and params.get("ticker") in (None, o["ticker"])
@@ -301,7 +319,7 @@ class Loop(Base):
             return run_demo.trade(self.om, plan, passes, 1, sleep=lambda s: None, stop_file=self.stop, **kw)
 
     def test_always_ends_flat(self):
-        self.assertEqual(self.run_loop(lambda s: ([want()], None)), "finished")
+        self.assertEqual(self.run_loop(lambda s: [want()]), "finished")
         self.assertEqual((len(self.ex.orders), self.ex.live()), (1, []))
 
     def test_bad_odds_feed_pulls_orders_then_gives_up(self):
@@ -311,14 +329,14 @@ class Loop(Base):
             calls.append(len(self.ex.live()))
             if len(calls) > 1:
                 raise OSError("odds down")
-            return [want()], None
+            return [want()]
         self.assertIn("failed passes", self.run_loop(plan, passes=10))
         self.assertEqual(calls, [0, 1, 0, 0])                       # flat after the first failure
 
     def test_stop_file(self):
         def plan(snap):
             open(self.stop, "w").close()
-            return [want()], None
+            return [want()]
         self.assertIn("STOP", self.run_loop(plan, passes=10))
         self.assertEqual(self.ex.live(), [])
 
@@ -326,20 +344,20 @@ class Loop(Base):
         def plan(snap):
             if self.ex.orders:
                 raise KeyboardInterrupt
-            return [want()], None
+            return [want()]
         self.assertEqual(self.run_loop(plan), "Ctrl-C")
         self.assertEqual(self.ex.live(), [])
 
     def test_drawdown(self):
         def plan(snap):
             self.ex.cash = 8_400
-            return [want()], None
+            return [want()]
         self.assertIn("equity fell", self.run_loop(plan))
         self.assertEqual(self.ex.live(), [])
 
     def test_warns_when_orders_cannot_be_pulled(self):
         self.ex.fail["DELETE"] = [500] * 99
-        self.run_loop(lambda s: ([want()], None), passes=1)
+        self.run_loop(lambda s: [want()], passes=1)
         self.assertIn("WARNING", self.lines[-1])
 
 
@@ -377,18 +395,104 @@ class Practice(unittest.TestCase):
             con.close()
             self.assertEqual([(d.side, d.price_cents) for d in out], [("no", 100 - ask)], ask)
 
-    def test_max_counts_filled_contracts(self):
-        class Vendor:
-            def fetch(self):
-                return {}, {}
 
-        def fake_pass(*a, desired, **kw):
-            desired += [want(T1, n=500), want(T2, n=500)]
-        with mock.patch.object(run_demo, "LiveKalshiMarkets") as live, \
-                mock.patch.object(run_demo, "run_audit_pass", fake_pass):
-            live.return_value.fetch.return_value = {}
-            orders, _ = run_demo.plan(Vendor(), Snapshot(filled={T1: 3, T2: 5}), None, 5)
+class TopOfBook(Base):
+    """Our normal price is 40c and we can go up to 44c."""
+
+    def desired(self, n=500, lo=40, hi=44):
+        return dataclasses.replace(want(price=lo, n=n), max_price_cents=hi)
+
+    def tick(self, d=None, **no):
+        if no:
+            self.ex.rivals[T1] = {"no": {int(k[1:]): v for k, v in no.items() if k[0] == "n"},
+                                  "yes": {int(k[1:]): v for k, v in no.items() if k[0] == "y"}}
+        _, did, places = run_demo.step(self.om, [d or self.desired()], {}, None)
+        price = [100 - round(float(o["price"]) * 100) for o in self.ex.live()]
+        return (price[0] if len(price) == 1 else price), next(k for k, v in places.items() if v), did
+
+    def test_goes_one_cent_ahead_of_the_best_rival(self):
+        self.assertEqual(self.tick(n41=300, n39=50)[:2], (42, "first"))
+
+    def test_normal_price_when_nobody_beats_it(self):
+        self.assertEqual(self.tick(n35=300)[:2], (40, "first"))
+        self.assertEqual(self.tick()[:2], (40, "first"))
+
+    def test_answers_when_outbid_up_to_the_limit_then_steps_back(self):
+        self.assertEqual(self.tick(n40=10)[:2], (41, "first"))
+        self.assertEqual(self.tick(n42=10)[:2], (43, "first"))
+        self.assertEqual(self.tick(n44=10)[:2], (44, "tied"))
+        self.assertEqual(self.tick(n45=10)[:2], (40, "behind"))
+
+    def test_never_outbids_itself(self):
+        self.tick(n41=10)
+        for _ in range(5):
+            price, where, did = self.tick()
+            self.assertEqual((price, where, did["kept"]), (42, "first", 1))
+        self.assertEqual(len(self.ex.orders), 1)
+
+    def test_sharing_a_price_with_a_rival_is_not_leading(self):
+        self.tick(n41=10)                                           # we rest at 42
+        self.assertEqual(self.tick(n42=25)[:2], (43, "first"))
+
+    def test_comes_back_down_when_rivals_leave_but_not_for_one_cent(self):
+        self.tick(n42=10)                                           # we rest at 43
+        self.assertEqual(self.tick(n41=10)[0], 43)
+        self.assertEqual(self.tick(n40=10)[0], 41)
+
+    def test_never_reaches_the_ask(self):
+        self.assertEqual(self.tick(n41=10, y58=10)[:2], (41, "tied"))   # NO ask is 42
+        self.assertEqual(self.tick(n39=10, y60=10)[2]["placed"], 0)     # ask 40: would fill at once
+        self.assertEqual(self.ex.live(), [])
+
+    def test_paying_more_never_risks_more(self):
+        d = self.desired(n=500)
+        self.tick(d, n43=10)
+        o = self.ex.live()[0]
+        self.assertEqual(o["left"], 454)                            # 500 x 40c = $200 = 454 x 44c
+        self.assertLessEqual(o["left"] * .44, d.risk)
+
+    def test_fills_between_pricing_passes_shrink_the_order(self):
+        d = self.desired(n=100)
+        self.tick(d)
+        self.ex.fill("o1", 30)
+        self.assertEqual(self.tick(d)[2]["kept"], 1)
+        self.tick(d, n40=10)
+        self.assertEqual(self.ex.live()[0]["left"], math.floor(40 / .41) - 30)
+
+    def test_max_counts_filled_contracts(self):
+        snap = Snapshot(filled={T1: 3, T2: 5})
+        orders, _ = top_of_book.target([want(T1, n=500), want(T2, n=500)], {}, snap, {}, 5)
         self.assertEqual([(d.ticker, d.contracts) for d in orders], [(T1, 2)])
+
+    def test_sub_cent_rivals(self):
+        self.assertEqual(self.tick(n41=10)[0], 42)
+        depth = Depth(no=((41.5, 10.0),), yes=((56.5, 5.0),))       # NO ask 43.5
+        self.assertEqual(top_of_book.best_price(self.desired(), depth, {}), (42, "first"))
+
+    def test_rejected_market_is_left_alone_for_a_minute(self):
+        self.ex.fail["POST"] = [400] * 5
+        for _ in range(4):
+            self.tick()
+        self.assertEqual(sum(m == "POST" for m, _ in self.ex.log), 1)
+        self.assertLessEqual(len(self.lines), 2)
+        self.now += 61
+        self.tick()
+        self.assertEqual(sum(m == "POST" for m, _ in self.ex.log), 2)
+
+    def test_books_are_checked_between_pricing_passes(self):
+        plans = []
+
+        def plan(snap):
+            plans.append(1)
+            return [self.desired()]
+
+        def sleep(s):                                               # a rival shows up mid-wait
+            self.ex.rivals[T1] = {"no": {41: 10}}
+        run_demo.trade(self.om, plan, 2, 60, sleep=sleep, stop_file="/nonexistent/STOP")
+        prices = [100 - round(float(o["price"]) * 100) for o in self.ex.orders.values()]
+        self.assertEqual((prices, len(plans)), ([40, 42], 2))
+        self.assertGreaterEqual(sum(p == "/markets/orderbooks" for _, p in self.ex.log), 12)
+        self.assertEqual(self.ex.live(), [])
 
 
 class PricingPass(unittest.TestCase):
@@ -410,6 +514,9 @@ class PricingPass(unittest.TestCase):
         self.assertEqual((d.ticker, d.side), (T2, "no"))
         self.assertEqual(d.pull_ts, key.start_ts - 120)
         self.assertLessEqual(d.risk, 2_000)
+        fair_no = 1 - BookQuote("fanduel", 100, -150).fair_yes()
+        self.assertGreaterEqual(fair_no - d.loss_at(d.max_price_cents), .02)        # the most we'd pay
+        self.assertLess(fair_no - d.loss_at(d.max_price_cents + 1), .02)
 
     def test_held_contracts_shrink_the_order(self):
         _, (full,) = self.run_pass()

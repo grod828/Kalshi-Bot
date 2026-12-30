@@ -55,6 +55,7 @@ class Quote:
     edge: float          # expected edge vs fair AFTER fees, in probability points
     reason: str
     fee: float = 0.0     # Kalshi fee per contract at price_cents, in dollars
+    max_cents: int = 0   # highest price that still keeps min_edge after fees
 
 
 def retail_best_no_price(dk_fd: list[BookQuote]) -> float | None:
@@ -146,7 +147,7 @@ def compute_quote(
     return Quote(side, price, contracts, edge,
                  f"quote {side.upper()} {price}c x{contracts} | edge {edge:.3f} "
                  f"after {fee*100:.2f}c fee | "
-                 f"counterparty pays {100-price}c vs DK/FD {round(retail*100)}c", fee)
+                 f"counterparty pays {100-price}c vs DK/FD {round(retail*100)}c", fee, hi_c)
 
 
 @dataclass(frozen=True)
@@ -159,6 +160,16 @@ class Desired:
     loss: float          # worst case per contract in dollars, fee included
     game: str
     pull_ts: float       # must be gone by then
+    max_price_cents: int = 0            # top_of_book.py may bid up to here (0: don't)
+    fees: FeeSchedule | None = None     # to reprice; None: keep the fee inside `loss`
+    note: str = ""       # why this price, for the log
+
+    def loss_at(self, cents: int) -> float:
+        if cents == self.price_cents:
+            return self.loss
+        if self.fees is None:
+            return self.loss + (cents - self.price_cents) / 100
+        return cents / 100 + self.fees.per_contract(cents / 100, "maker")
 
     @property
     def risk(self) -> float:

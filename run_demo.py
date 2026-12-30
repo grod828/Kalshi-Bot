@@ -24,15 +24,18 @@ import dataclasses
 import os
 import signal
 import time
+import urllib.parse
 from concurrent.futures import ThreadPoolExecutor
 
 import config
 import kalshi_client
 from audit import open_db, run_audit_pass
-from kalshi_markets import LiveKalshiMarkets
+from book import depth_from_api
+from kalshi_markets import BASES, LiveKalshiMarkets, _get
 from mapping import match_markets
 from order_manager import OrderManager, Snapshot
 from quoting import Config as StratConfig
+import top_of_book
 from vendor_adapter import get_vendor_adapter
 
 
@@ -40,8 +43,9 @@ class Stop(Exception):
     """A reason to pull everything and exit."""
 
 
-def plan(vendor, snap: Snapshot, con, max_contracts: int | None = None):
-    """One pricing pass on the DEMO site's markets -> (orders we want, demo books)."""
+def plan(vendor, snap: Snapshot, con) -> list:
+    """One pricing pass on the DEMO site's markets -> the orders we want, before
+    top_of_book.py moves them to the front of the line."""
     demo = LiveKalshiMarkets(env="demo", verbose=False)
     with ThreadPoolExecutor(2) as pool:              # two different sites: no need to queue
         k, v = pool.submit(demo.fetch), pool.submit(vendor.fetch)
@@ -50,16 +54,31 @@ def plan(vendor, snap: Snapshot, con, max_contracts: int | None = None):
     run_audit_pass(match_markets(kalshi, markets), kalshi, quotes, StratConfig(), con,
                    fees_by_ticker=demo.fees, vendor_markets=markets, books=demo.books,
                    filled=snap.filled, risk_used=snap.risk, desired=desired)
-    if max_contracts:
-        room = {d.ticker: int(max_contracts - snap.filled.get(d.ticker, 0)) for d in desired}
-        desired = [dataclasses.replace(d, contracts=min(d.contracts, room[d.ticker]))
-                   for d in desired if room[d.ticker] > 0]
-    return desired, demo.books
+    return desired
+
+
+def public_depths(tickers: list[str]) -> dict:
+    """Demo order books without a key, for --dry."""
+    out = {}
+    for i in range(0, len(tickers), 100):
+        q = urllib.parse.urlencode({"tickers": tickers[i:i + 100]}, doseq=True)
+        for b in _get(f"{BASES['demo']}/markets/orderbooks?{q}")["orderbooks"]:
+            out[b["ticker"]] = depth_from_api(b["orderbook_fp"])
+    return out
+
+
+def step(om: OrderManager, base: list, filled_at_plan: dict, max_contracts: int | None):
+    """Read fills and order books, then put our orders where they should be now."""
+    snap = om.sync()
+    depths = om.client.depths([d.ticker for d in base]) if base else {}
+    want, places = top_of_book.target(base, filled_at_plan, snap, depths, max_contracts)
+    return snap, om.reconcile(want, snap, depths), places
 
 
 def trade(om: OrderManager, make_plan, passes: int | None, interval: float,
-          sleep=time.sleep, stop_file: str = "") -> str:
-    """Loop until told to stop. Always ends by cancelling our orders."""
+          sleep=time.sleep, stop_file: str = "", max_contracts: int | None = None) -> str:
+    """A pricing pass every `interval` seconds, and an order book check every
+    config.BOOK_SECONDS in between. Always ends by cancelling our orders."""
     stop_file = stop_file or config.STOP_FILE
     failed, n, start_equity, why = 0, 0, None, "finished"
     try:
@@ -73,13 +92,23 @@ def trade(om: OrderManager, make_plan, passes: int | None, interval: float,
                 if equity < start_equity * (1 - config.MAX_DRAWDOWN):
                     raise Stop(f"equity fell from ${start_equity:,.2f} to ${equity:,.2f}")
                 snap = om.sync()
-                desired, books = make_plan(snap)
-                did = om.reconcile(desired, snap, books)
-                failed = 0
+                filled_at_plan = snap.filled
+                base = make_plan(snap)
+                snap, did, places = step(om, base, filled_at_plan, max_contracts)
                 om.log(f"pass {n}: equity ${equity:,.2f}, " + ", ".join(f"{v} {k}" for k, v in did.items()))
+                if base:
+                    om.log("        " + ", ".join(f"{v} {k}" for k, v in places.items()) + " in line")
                 if snap.filled:
                     om.log(f"        holding {sum(snap.filled.values()):g} contracts on {len(snap.filled)} "
                            f"lines; most at risk in one game ${max(snap.risk.values(), default=0):,.2f}")
+                if passes is None or n < passes:
+                    for second in range(1, max(1, int(interval)) + 1):
+                        if os.path.exists(stop_file):            # notice STOP within a second
+                            break
+                        sleep(1)
+                        if base and second % config.BOOK_SECONDS == 0 and second < interval:
+                            step(om, base, filled_at_plan, max_contracts)
+                failed = 0
             except Stop:
                 raise
             except Exception as e:                   # odds or exchange trouble: go flat, retry
@@ -88,11 +117,7 @@ def trade(om: OrderManager, make_plan, passes: int | None, interval: float,
                 om.cancel_all(sleep=sleep)
                 if failed >= config.MAX_FAILED_PASSES:
                     raise Stop(f"{failed} failed passes in a row")
-            if passes is None or n < passes:
-                for _ in range(max(1, int(interval))):       # notice STOP within a second
-                    if os.path.exists(stop_file):
-                        break
-                    sleep(1)
+                sleep(min(interval, 10))
     except Stop as e:
         why = str(e)
     except KeyboardInterrupt:
@@ -136,14 +161,19 @@ def main() -> None:
 
     if a.dry:
         try:
-            desired, books = plan(vendor, Snapshot(), con, a.max)
+            base = plan(vendor, Snapshot(), con)
+            depths = public_depths([d.ticker for d in base])
         except OSError as e:                         # includes HTTP errors and no internet
             raise SystemExit(f"Couldn't read prices ({e}). Wait a minute and run it again.")
-        for d in sorted(desired, key=lambda d: d.ticker):
-            top = books[d.ticker].side(d.side)
-            print(f"  would rest {d.side.upper()} {d.price_cents}c x{d.contracts:<5d} {d.ticker}  "
-                  f"risk ${d.risk:,.0f}, demo book {top.bid}/{top.ask}")
-        print(f"{len(desired)} orders on {len({d.game for d in desired})} games. Nothing was sent.")
+        want, places = top_of_book.target(base, {}, Snapshot(), depths, a.max)
+        normal = {d.ticker: d for d in base}
+        for d in sorted(want, key=lambda d: d.ticker):
+            top, was = depths[d.ticker].side(d.side), normal[d.ticker]
+            print(f"  would rest {d.side.upper()} {d.price_cents}c x{d.contracts:<5d} {d.ticker}  risk "
+                  f"${d.risk:,.0f}, book {top.bid}/{top.ask}, our range {was.price_cents}-"
+                  f"{max(was.max_price_cents, was.price_cents)}c: {d.note}")
+        print(f"{len(want)} orders on {len({d.game for d in want})} games: "
+              + ", ".join(f"{v} {k}" for k, v in places.items()) + " in line. Nothing was sent.")
         return
     if not config.KALSHI_DEMO_KEY_ID:
         raise SystemExit("Set KALSHI_DEMO_KEY_ID and KALSHI_DEMO_KEY_PATH first (see README), or use --dry")
@@ -154,7 +184,7 @@ def main() -> None:
     def terminate(*_):
         raise KeyboardInterrupt
     signal.signal(signal.SIGTERM, terminate)
-    trade(om, lambda snap: plan(vendor, snap, con, a.max), a.passes, a.interval)
+    trade(om, lambda snap: plan(vendor, snap, con), a.passes, a.interval, max_contracts=a.max)
 
 
 if __name__ == "__main__":

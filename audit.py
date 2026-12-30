@@ -305,7 +305,9 @@ def run_audit_pass(
                 start = kickoff(kmk, (vendor_markets or {}).get(m.vendor_id))
                 desired.append(Desired(
                     m.kalshi_ticker, q.side, q.price_cents, n, q.price_cents / 100 + q.fee, game,
-                    start - config.QUOTE_PULL_MIN_BEFORE_START * 60 if start else 0.0))
+                    start - config.QUOTE_PULL_MIN_BEFORE_START * 60 if start else 0.0,
+                    max_price_cents=q.max_cents,
+                    fees=fees_by_ticker.get(m.kalshi_ticker) or strat.fees))
 
     for (m, mtype, kmk, ev, fair, q, line_cfg), n in zip(priced, contracts):
         quotable = int(n > 0)

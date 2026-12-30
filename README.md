@@ -284,6 +284,7 @@ What it does: devigs Pinnacle/Circa/BookMaker (mock feed), builds weighted conse
 - `kalshi_client.py` — signed order client, demo site only
 - `order_manager.py` — keeps resting orders matching the prices we want; tracks fills
 - `run_demo.py` — the demo-site bot: loop, stop conditions, cancel-all
+- `top_of_book.py` — moves each order to the front of the line, within its price range
 - `practice.py` — made-up FanDuel corners odds for exercising the order code
 - `kalshi_markets.py` — live Kalshi market discovery (public, read-only) → `MarketKey`s
 - `main.py` — the demo
@@ -331,6 +332,15 @@ order code and say nothing about profit. With real odds, every pass bills the od
 **Each pass** reads what's resting and filled, prices the lines, then cancels what's wrong
 and places what's missing. An order already at the right price is left alone, and a
 smaller size is a decrease, so it keeps its place in line.
+
+**Staying first in line** (`top_of_book.py`): every 5 seconds between passes the bot
+re-reads the full order books and moves each order to 1¢ above the best competing bid.
+- The normal price (FanDuel + 3 points) is the least it bids; the most is whatever still
+  keeps the 2¢ minimum edge after fees. So leading costs edge, down to 2¢.
+- It ties the best bid when going 1¢ higher would cross the book or break the minimum. If
+  a rival is past our limit it waits at the normal price ("behind").
+- It removes its own orders from the book first, so it never outbids itself, and comes
+  back down when rivals leave. A higher price buys fewer contracts, never more risk.
 
 **Safety rules**
 - Every order is `post_only`: Kalshi rejects it rather than let it fill at once. We also

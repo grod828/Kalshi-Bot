@@ -41,6 +41,25 @@ class Book:
 
 
 @dataclass(frozen=True)
+class Depth:
+    """Every resting bid in one market, as (cents, contracts), best last."""
+    yes: tuple = ()
+    no: tuple = ()
+
+    def best_bid(self, side: str, mine: dict | None = None) -> float | None:
+        """Highest bid on `side` once our own contracts (price -> size) are removed."""
+        for cents, size in sorted(self.no if side == "no" else self.yes, reverse=True):
+            if size - (mine or {}).get(cents, 0) > 0.005:
+                return cents
+        return None
+
+    def side(self, side: str) -> Top:
+        """Best bid and ask, ours included. A bid on one side IS an ask on the other."""
+        other = self.best_bid("yes" if side == "no" else "no")
+        return Top(self.best_bid(side), None if other is None else round(100 - other, 4))
+
+
+@dataclass(frozen=True)
 class Comparison:
     position: str
     bid: float | None
@@ -62,6 +81,12 @@ def _num(v) -> float:
         return float(v)
     except (TypeError, ValueError):
         return 0.0
+
+
+def depth_from_api(orderbook_fp: dict) -> Depth:
+    """Kalshi's orderbook_fp ({"yes_dollars": [[price, size], ...], "no_dollars": ...})."""
+    levels = lambda k: tuple((round(float(p) * 100, 4), float(n)) for p, n in orderbook_fp.get(k) or [])
+    return Depth(levels("yes_dollars"), levels("no_dollars"))
 
 
 def from_market(mkt: dict) -> Book:
