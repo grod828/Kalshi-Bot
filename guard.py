@@ -10,7 +10,7 @@ Checked every config.BOOK_SECONDS, one game at a time. Any of these pauses the g
                 FILL_WINDOW_S
   Kalshi pulled our orders before they expired: its own fill limit tripped (order
                 groups, order_manager.py) or the market was paused
-On NFL player markets, a smaller jump, or bids vanishing, pauses only that player's lines. On
+On player markets (NFL, goalscorers), a smaller jump, or bids vanishing, pauses only that player's lines. On
 other markets it pauses the game.
 A paused game or player comes back after NEWS_PAUSE_S, line by line, and only on odds confirmed
 AFTER the alarm. A new alarm restarts the clock. Our own orders never set it off.
@@ -32,7 +32,7 @@ from quoting import Desired
 def player_of(ticker: str) -> str | None:
     """KXNFLREC-26DEC28NYGDET-DETSLAPORTA87-4 -> 'DETSLAPORTA87'; None off player markets."""
     parts = ticker.split("-")
-    return parts[2] if parts[0].startswith("KXNFL") and len(parts) > 2 else None
+    return parts[2] if parts[0] in config.PLAYER_SERIES and len(parts) > 2 else None
 
 
 class Guard:

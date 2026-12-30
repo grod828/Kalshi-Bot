@@ -18,6 +18,7 @@ Kalshi conventions handled here (verified against the live API, Nov 2026):
            only likely scorers: an unlisted scorer resolves every market No.
   ATTD     KXNFLTD "Nico Collins: 1+ touchdowns" (greater 0.5) -> anytime TD;
            2+ TD markets skipped. Includes D/STs ("HOU Texans D/ST").
+  goals    KXEPLGOAL "Ruben Dias: 1+ goals" (greater 0.5): the same shape as KXNFLTD
   date     taken from the event ticker (KXEPLCORNERS-26NOV23BREEVE -> 2026-11-23),
            which is the "originally scheduled" date in Kalshi's rules text.
 
@@ -48,6 +49,7 @@ MONTHS = {m: i for i, m in enumerate(
      "JUL", "AUG", "SEP", "OCT", "NOV", "DEC"], start=1)}
 EVENT_DATE = re.compile(r"-(\d{2})([A-Z]{3})(\d{2})")
 TRADEABLE_STATUSES = {"active", "open"}
+_EMPTY: dict[tuple[str, str], float] = {}      # (base, series) -> when we last saw no games in it
 _SERIES_CACHE: dict[tuple[str, str], tuple[float, dict]] = {}   # (base, ticker) -> (ts, series)
 
 
@@ -110,8 +112,8 @@ def _event_to_keys(market_type: str, event: dict) -> dict[str, MarketKey]:
             # "Jonathan Taylor: 25+ rushing yards", strike_type greater, 24.5
             if mkt.get("strike_type") != "greater" or mkt.get("floor_strike") is None:
                 continue
-            if market_type == "nfl_multi_td" and mkt["floor_strike"] < 1:
-                continue                                # 1+ touchdowns is "nfl_attd"
+            if market_type in config.MULTI_TYPES and mkt["floor_strike"] < 1:
+                continue                                # 1+ is "nfl_attd" or "soccer_goal"
             player = mkt.get("title", "").split(":")[0].strip()
             if player:
                 out[mkt["ticker"]] = MarketKey(market_type, player, float(mkt["floor_strike"]),
@@ -123,8 +125,8 @@ def _event_to_keys(market_type: str, event: dict) -> dict[str, MarketKey]:
             if outcome:
                 out[mkt["ticker"]] = MarketKey(market_type, outcome, None, date,
                                                event_id=event.get("event_ticker", ""))
-        elif market_type in ("mlb_hr", "nfl_attd"):
-            # 1+ only (HR / anytime TD): floor_strike 0.5, strike_type "greater";
+        elif market_type in ("mlb_hr", "nfl_attd", "soccer_goal"):
+            # 1+ only (HR / anytime TD / anytime goal): floor_strike 0.5, strike_type "greater";
             # "Sal Frelick: 1+ home runs?", "Nico Collins: 1+ touchdowns"
             if (mkt.get("strike_type"), mkt.get("floor_strike")) != ("greater", 0.5):
                 continue
@@ -203,15 +205,40 @@ class LiveKalshiMarkets:
             if not cursor:
                 return
 
+    def read_all(self) -> dict[str, list]:
+        """Every series' open events, each type's first league first. If Kalshi says we ask
+        too fast, keep what we have and leave the rest for the next pass: a line we didn't
+        read simply has no order."""
+        read: dict[str, list] = {}
+        places = sorted({(i, n, st) for n, ts in enumerate(self.series.values()) for i, st in enumerate(ts)})
+        for _, _, st in places:
+            key = (self.base, st)
+            if st in read:
+                continue
+            read[st] = []
+            if time.time() - _EMPTY.get(key, 0) < config.EMPTY_SERIES_S:
+                continue
+            time.sleep(self.pause_s)
+            try:
+                read[st] = list(self.events(st))
+            except urllib.error.HTTPError as e:
+                if e.code != 429 or not any(read.values()):
+                    raise
+                print(f"        Kalshi is limiting us: {st} and later leagues wait for the next pass")
+                return {**{s: [] for *_, s in places}, **read}
+            if read[st]:
+                _EMPTY.pop(key, None)
+            else:
+                _EMPTY[key] = time.time()
+        return read
+
     def fetch(self) -> dict[str, MarketKey]:
         out: dict[str, MarketKey] = {}
-        read: dict[str, list] = {}                   # two bet types can share a series
+        read = self.read_all()                       # two bet types can share a series
         for mtype, tickers in self.series.items():
             for st in tickers:
-                series = self.series_info(st)
-                if st not in read:
-                    time.sleep(self.pause_s)
-                    read[st] = list(self.events(st))
+                # no games, no need to spend a request on its fees
+                series = self.series_info(st) if read[st] else {}
                 n_events, before = 0, len(out)
                 for ev in read[st]:
                     n_events += 1

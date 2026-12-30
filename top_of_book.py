@@ -112,6 +112,15 @@ def stake(d: Desired, loss: float) -> float:
     return max(0.0, min(1.0, (d.fair - loss) / config.FULL_SIZE_EDGE))
 
 
+def measured(d: Desired, unknown: float) -> float:
+    """What this bet type has really paid resting sellers (config.MEASURED_EDGE)."""
+    paid = config.MEASURED_EDGE.get(d.ticker.split("-")[0], unknown)
+    if isinstance(paid, tuple):                      # depends on the price of what they're buying
+        over = 1 - d.fair if d.side == "no" else d.fair
+        paid = next(e for below, e in paid if over <= below)
+    return paid
+
+
 def share_out(orders: list[Desired], room: float, budget: float, snap) -> list[tuple[int, int]]:
     """Too many good lines for one game's money: (index, contracts) for each, best first.
     Lines already resting go first, so a small change in the ranking doesn't cost us our
@@ -123,7 +132,7 @@ def share_out(orders: list[Desired], room: float, budget: float, snap) -> list[t
     def worth(d: Desired) -> float:
         n = likely(d)
         edge = (d.fair or 0) - d.loss
-        edge = (edge + config.MEASURED_EDGE.get(d.ticker.split("-")[0], edge)) / 2
+        edge = (edge + measured(d, edge)) / 2
         return edge * min(n, config.FILL_SHARE * d.volume) / (n * d.loss)
 
     spent: dict = {}

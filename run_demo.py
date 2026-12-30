@@ -6,7 +6,10 @@
   python run_demo.py                      real odds (set ODDS_VENDOR=sportsgameodds)
 
   python run_demo.py --paper              real prices, simulated fills, no key needed;
-                                          add --nfl for touchdowns
+                                          add --nfl for player markets, or --soccer
+                                          for goalscorers and corners
+  python run_demo.py --paper --soccer --kalshi-only     no sportsbook odds needed: priced
+                                          from Kalshi's own middle price
   python run_demo.py --report             what paper trading has made so far
 
   --min-edge C      least edge after fees, in cents (default 0.25 on anytime touchdowns, 1 elsewhere)
@@ -100,14 +103,20 @@ def plan(vendor, snap: Snapshot, con, env: str = "demo") -> tuple[list, dict]:
     """One pricing pass on the demo (paper: real) site's markets -> (the orders we want, before
     top_of_book.py moves them to the front of the line; every line's odds, for guard.py)."""
     demo = LiveKalshiMarkets(env=env, verbose=False)
-    with ThreadPoolExecutor(2) as pool:              # two different sites: no need to queue
-        k, v = pool.submit(demo.fetch), pool.submit(vendor.fetch)
-        kalshi, (markets, quotes) = k.result(), v.result()
+    if getattr(vendor, "uses_kalshi", False):        # kalshi_only.py: no second site to ask
+        kalshi = demo.fetch()
+        markets, quotes = vendor.quotes_from(kalshi, demo.books)
+    else:
+        with ThreadPoolExecutor(2) as pool:          # two different sites: no need to queue
+            k, v = pool.submit(demo.fetch), pool.submit(vendor.fetch)
+            kalshi, (markets, quotes) = k.result(), v.result()
     desired: list = []
     odds: dict = {}
     st = run_audit_pass(match_markets(kalshi, markets), kalshi, quotes, strategy(), con,
                    fees_by_ticker=demo.fees, vendor_markets=markets, books=demo.books,
                    filled=snap.filled, risk_used=snap.risk, desired=desired, odds=odds)
+    if getattr(vendor, "uses_kalshi", False):
+        desired = vendor.make_room(desired)
     if not desired:
         print("        nothing to post: " + why_nothing(st))
     return desired, odds
@@ -240,6 +249,11 @@ def rules(a) -> str:
 
 
 def market_rules(a) -> str:
+    if a.kalshi_only:
+        return f"Kalshi's own prices only, soccer goalscorers and corners, {config.BLEND_MIN_EDGE * 100:g}c floor"
+    if a.soccer:
+        return (f"{config.VENDOR}, goalscorers half Kalshi half FanDuel, {config.BLEND_MIN_EDGE * 100:g}c floor; "
+                f"corners FanDuel, {config.TOP_MIN_EDGE * 100:g}c floor")
     if a.nfl:
         return f"{config.VENDOR}, NFL player markets, half Kalshi half FanDuel, {config.BLEND_MIN_EDGE * 100:g}c floor"
     return f"{config.VENDOR}, corners, {config.TOP_MIN_EDGE * 100:g}c floor, sized by edge"
@@ -285,6 +299,9 @@ def main() -> None:
     ap.add_argument("--paper", action="store_true", help="real market data, simulated fills")
     ap.add_argument("--report", action="store_true", help="show paper trading results")
     ap.add_argument("--nfl", action="store_true", help="NFL player markets (touchdowns, catches, yards) instead of soccer corners")
+    ap.add_argument("--soccer", action="store_true", help="soccer goalscorers and corners")
+    ap.add_argument("--kalshi-only", action="store_true",
+                    help="with --paper --soccer: price from Kalshi alone, no sportsbook odds")
     ap.add_argument("--passes", type=int)
     ap.add_argument("--interval", type=float, default=config.DEMO_LOOP_SECONDS)
     ap.add_argument("--open-hours", type=float)
@@ -297,6 +314,12 @@ def main() -> None:
         config.TOP_MIN_EDGE = config.BLEND_MIN_EDGE = a.min_edge / 100
     if a.dry and a.paper:
         ap.error("--dry shows the plan once, --paper keeps trading: choose one")
+    if a.nfl and a.soccer:
+        ap.error("--nfl and --soccer are separate runs: choose one")
+    if a.kalshi_only and not (a.soccer and (a.paper or a.dry)) or a.kalshi_only and a.practice:
+        ap.error("--kalshi-only goes with --paper --soccer")
+    if a.soccer and a.practice:
+        ap.error("--practice covers corners or --nfl; for goalscorers use --paper --soccer")
     if a.report:
         ledger = paper.Ledger()
         try:
@@ -310,6 +333,8 @@ def main() -> None:
     config.VENDOR_HOURS_AHEAD = config.QUOTE_OPEN_HOURS_BEFORE_START
     if a.nfl:
         config.KALSHI_SERIES = {t: config.ALL_SERIES[t] for t in config.NFL_TYPES}
+    elif a.soccer:
+        config.KALSHI_SERIES = {t: config.ALL_SERIES[t] for t in config.SOCCER_TYPES}
     if a.practice:
         import practice
         vendor = practice.PracticeOdds(nfl=a.nfl)
@@ -318,6 +343,11 @@ def main() -> None:
             config.FD_JUICE = {"nfl_attd": practice.NFL_JUICE}
             config.KALSHI_WEIGHT = {}                # made-up odds: nothing to mix
         print("PRACTICE ODDS: made up from Kalshi's own prices. Results say nothing about profit.")
+    elif a.kalshi_only:
+        import kalshi_only
+        vendor = kalshi_only.KalshiOnly()
+        config.KALSHI_WEIGHT = dict.fromkeys(config.SOCCER_TYPES, 1.0)
+        print("KALSHI PRICES ONLY: no sportsbook to check them against.")
     elif config.VENDOR == "mock":
         raise SystemExit("Choose odds: --practice, or set ODDS_VENDOR=sportsgameodds")
     else:
