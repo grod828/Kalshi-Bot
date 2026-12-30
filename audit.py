@@ -102,11 +102,17 @@ def _ladder_inputs(kmk: MarketKey, vendor_id: str, vendor_markets: dict,
             config.LADDER_MODEL_EXTRA_EDGE, "")
 
 
+def ladder_fair(p: float) -> float:
+    """Take FanDuel's padding off an over it quotes without an under (config.FD_CURVE)."""
+    return min(p ** config.FD_CURVE, p / config.FD_CURVE_MIN)
+
+
 def _fanduel_inputs(books: dict[str, BookQuote], now: float, two_sided: bool = False,
-                    juice: float | None = None):
+                    juice: float | None = None, ladder: bool = False):
     """Fair value from FanDuel, which is also the price Kalshi users are compared
     against. two_sided (corners): FanDuel's own over/under, vig removed; a line
     without both sides is skipped (the under is also what our YES bid must beat).
+    ladder: both sides if FanDuel has them, else ladder_fair() of the over.
     Otherwise: FanDuel's yes price / (1 + juice).
     Returns (fair, retail, skip_reason)."""
     fd = books.get("fanduel")
@@ -120,18 +126,20 @@ def _fanduel_inputs(books: dict[str, BookQuote], now: float, two_sided: bool = F
         return fd.fair_yes(), [fd], ""
     if fd.yes_american is None:
         return None, [], "no FanDuel price"
+    if ladder:
+        return (fd.fair_yes() if fd.two_sided else ladder_fair(american_to_prob(fd.yes_american))), [fd], ""
     return american_to_prob(fd.yes_american) / (1 + (config.FD_ASSUMED_JUICE if juice is None else juice)), [fd], ""
 
 
 def _second_opinion(books: dict[str, BookQuote], now: float, two_sided: bool,
-                    juice: float | None = None) -> float | None:
+                    juice: float | None = None, ladder: bool = False) -> float | None:
     """How far DraftKings' fair price is from FanDuel's, worked out the same way. None
     if DraftKings has no fresh price here: then FanDuel stands alone."""
     dk = books.get("draftkings")
     if dk is None:
         return None
-    one, *_ = _fanduel_inputs({"fanduel": dk}, now, two_sided, juice)
-    two, *_ = _fanduel_inputs(books, now, two_sided, juice)
+    one, *_ = _fanduel_inputs({"fanduel": dk}, now, two_sided, juice, ladder)
+    two, *_ = _fanduel_inputs(books, now, two_sided, juice, ladder)
     return abs(one - two) if one is not None and two is not None else None
 
 
@@ -249,12 +257,17 @@ def run_audit_pass(
 
         extra, skip, budget = 0.0, "", line_budget
         line_cfg = dataclasses.replace(strat, **config.QUOTE_RULES.get(mtype, {}))
-        if mtype in config.FAIR_FROM_FANDUEL:
-            fair, retail, skip = _fanduel_inputs(vendor_quotes.get(m.vendor_id, {}), ts,
-                                                 mtype in config.FD_TWO_SIDED, config.FD_JUICE.get(mtype))
-            spread = _second_opinion(vendor_quotes.get(m.vendor_id, {}), ts,
-                                     mtype in config.FD_TWO_SIDED, config.FD_JUICE.get(mtype))
-            sharps = [q for b, q in vendor_quotes.get(m.vendor_id, {}).items() if b in config.SHARP_BOOKS]
+        # run_demo.py prices player ladders straight from FanDuel; research uses ladders.py
+        fd_ladder = strat.blend and mtype in config.FD_LADDER_TYPES
+        if mtype in config.FAIR_FROM_FANDUEL or fd_ladder:
+            line_quotes = vendor_quotes.get(m.vendor_id, {})
+            vmk = (vendor_markets or {}).get(m.vendor_id)
+            if fd_ladder and (vmk is None or vmk.line != kmk.line):
+                line_quotes = {}             # mapping.py offers the nearest number: not the same bet
+            how = (ts, mtype in config.FD_TWO_SIDED, config.FD_JUICE.get(mtype), fd_ladder)
+            fair, retail, skip = _fanduel_inputs(line_quotes, *how)
+            spread = _second_opinion(line_quotes, *how)
+            sharps = [q for b, q in line_quotes.items() if b in config.SHARP_BOOKS]
             sharp = consensus_fair(sharps, max_age_s=config.MAX_QUOTE_AGE_S, now=ts, method=config.DEVIG)
             if config.SHARP_FIRST and fair is not None and sharp is not None:
                 fair = sharp
@@ -285,7 +298,8 @@ def run_audit_pass(
 
         used = [q.ts for b, q in vendor_quotes.get(m.vendor_id, {}).items()
                 if ts - q.ts <= config.MAX_QUOTE_AGE_S
-                and (b == "fanduel" or b in config.SHARP_BOOKS or mtype not in config.FAIR_FROM_FANDUEL)]
+                and (b == "fanduel" or b in config.SHARP_BOOKS
+                     or not (fd_ladder or mtype in config.FAIR_FROM_FANDUEL))]
         odds_ts[m.kalshi_ticker] = min(used, default=0.0)
         if odds is not None:
             odds[m.kalshi_ticker] = (game_id(config.SPORT_OF.get(mtype, mtype), kmk.event()), fair,
@@ -348,6 +362,7 @@ def run_audit_pass(
                     until=quiet_start(start, ts, mtype),
                     fair=fair if q.side == "yes" else 1 - fair,
                     size=q.contracts,
+                    volume=(books or {})[m.kalshi_ticker].volume or 0.0 if m.kalshi_ticker in (books or {}) else 0.0,
                     weight=config.KALSHI_WEIGHT.get(mtype, 0.0) if strat.blend else 0.0,
                     min_edge=need.get(m.kalshi_ticker, 0.0),
                     fees=fees_by_ticker.get(m.kalshi_ticker) or strat.fees,

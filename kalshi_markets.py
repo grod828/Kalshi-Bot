@@ -110,6 +110,8 @@ def _event_to_keys(market_type: str, event: dict) -> dict[str, MarketKey]:
             # "Jonathan Taylor: 25+ rushing yards", strike_type greater, 24.5
             if mkt.get("strike_type") != "greater" or mkt.get("floor_strike") is None:
                 continue
+            if market_type == "nfl_multi_td" and mkt["floor_strike"] < 1:
+                continue                                # 1+ touchdowns is "nfl_attd"
             player = mkt.get("title", "").split(":")[0].strip()
             if player:
                 out[mkt["ticker"]] = MarketKey(market_type, player, float(mkt["floor_strike"]),
@@ -203,12 +205,15 @@ class LiveKalshiMarkets:
 
     def fetch(self) -> dict[str, MarketKey]:
         out: dict[str, MarketKey] = {}
+        read: dict[str, list] = {}                   # two bet types can share a series
         for mtype, tickers in self.series.items():
             for st in tickers:
                 series = self.series_info(st)
-                time.sleep(self.pause_s)
+                if st not in read:
+                    time.sleep(self.pause_s)
+                    read[st] = list(self.events(st))
                 n_events, before = 0, len(out)
-                for ev in self.events(st):
+                for ev in read[st]:
                     n_events += 1
                     keys = event_to_keys(mtype, ev)
                     sched = schedule_from_api(series, ev) if series else WORST_CASE

@@ -25,6 +25,7 @@ import urllib.error
 import urllib.parse
 from collections import defaultdict, deque
 
+import config
 import kalshi_client
 from book import Depth, depth_from_api
 from fees import WORST_CASE
@@ -32,10 +33,12 @@ from kalshi_markets import BASES, _get
 
 HORIZONS = (("m1", 60, 60), ("m5", 300, 60), ("m30", 1800, 300))     # column, age, latest to record
 TRADES_EVERY_S = 5
+TRADE_READS = 8                  # lines read per round, longest-waiting first: Kalshi refuses bursts
 TRADE_LAG_S = 2                  # leave the last seconds for next time: they may not be published yet
 SETTLE_AFTER_S = 2 * 3600        # don't ask for a result sooner than this after kickoff
 SETTLE_EVERY_S = 600
 GROUP_WINDOW_S = 15              # Kalshi's order-group window on the real site
+CANCEL_DELAY_S = 0.5             # a cancel takes time to arrive: trades can still hit us meanwhile
 MIN_GAMES = 30                   # fewer settled games than this say nothing about profit
 
 SCHEMA = """
@@ -94,10 +97,11 @@ class PaperExchange:
     def __init__(self, ledger: Ledger, bankroll: float, odds: str = "", clock=time.time, get=_get):
         self.ledger, self.bankroll, self.odds_name = ledger, bankroll, odds
         self.clock, self.get = clock, get
+        self.stream = None                           # stream.BookStream, if there is one
         self.orders: dict[str, dict] = {}
         self.groups: dict[str, dict] = {}
         self.depths: dict[str, Depth] = {}           # the real books, without us
-        self.volume: dict[str, str] = {}             # ticker -> traded so far, to spot new trades
+        self.volume: dict[str, float] = {}             # ticker -> traded so far, to spot new trades
         self.again: set[str] = set()                 # look at these once more next time
         self.through: dict[str, float] = {}          # ticker -> all trades up to here are in
         self.read_at = 0.0
@@ -127,7 +131,10 @@ class PaperExchange:
     def refresh(self, tickers: list[str]) -> None:
         open_fills = self.ledger.rows(f"payout IS NULL AND pull_ts >= {self.clock()}")
         watch = sorted(set(tickers) | {r["ticker"] for r in open_fills})
-        for i in range(0, len(watch), 100):
+        live = self.stream.books(watch) if self.stream and watch else None
+        for t, b in (live or {}).items():
+            self.depths[t] = depth_from_api(b)
+        for i in range(0, 0 if live else len(watch), 100):
             for b in self._public("/markets/orderbooks", tickers=watch[i:i + 100])["orderbooks"]:
                 self.depths[b["ticker"]] = depth_from_api(b["orderbook_fp"])
         now = self.clock()
@@ -146,20 +153,27 @@ class PaperExchange:
         """Catch up on real trades. If Kalshi turns a request away we don't wait: the trades
         keep, and orders are remembered until the trades from their time have been read."""
         self.read_at = now = self.clock()
-        due = sorted({o["ticker"] for o in self.orders.values() if self._unread(o)})
+        due = sorted({o["ticker"] for o in self.orders.values() if self._unread(o)},
+                     key=lambda t: (self.through.get(t, 0), t))
+        reads = 0
         for i in range(0, len(due), 100):
             try:
                 found = self._public("/markets", retries=0, tickers=",".join(due[i:i + 100]), limit=100)
             except urllib.error.URLError:            # HTTPError (429) included
                 continue
-            for m in found["markets"]:
-                t, moved = m["ticker"], self.volume.get(m["ticker"]) != m["volume_fp"]
+            for m in sorted(found["markets"], key=lambda m: due.index(m["ticker"])):
+                t, moved = m["ticker"], self.volume.get(m["ticker"]) != float(m["volume_fp"])
+                look = moved or t in self.again
+                if look and reads >= TRADE_READS:
+                    continue
+                reads += look
                 try:
-                    trades = self._trades(t) if moved or t in self.again else []
+                    trades = self._trades(t) if look else []
                 except urllib.error.URLError:
+                    reads = TRADE_READS              # asking too fast: leave the rest for later
                     continue
                 self._replay(t, trades, now - TRADE_LAG_S)
-                self.volume[t] = m["volume_fp"]
+                self.volume[t] = float(m["volume_fp"])
                 (self.again.add if moved else self.again.discard)(t)         # its trade list can lag
 
     def _unread(self, o: dict) -> bool:
@@ -320,7 +334,7 @@ class PaperExchange:
             for want in body["orders"]:
                 o = self.orders.get(want["order_id"])
                 live = o is not None and o["status"] == "resting"
-                out.append({"order_id": want["order_id"], "reduced_by": f"{self._end(o) if live else 0:.2f}",
+                out.append({"order_id": want["order_id"], "reduced_by": f"{self._end(o, now + CANCEL_DELAY_S) if live else 0:.2f}",
                             "error": None if live else {"code": "not_found"}})
             return 200, {"orders": out}
         parts = path.split("/")
@@ -330,7 +344,7 @@ class PaperExchange:
         if method == "GET":
             return 200, {"order": self._show(o)}
         if method == "DELETE":
-            return 200, {"order_id": o["id"], "reduced_by": f"{self._end(o):.2f}"}
+            return 200, {"order_id": o["id"], "reduced_by": f"{self._end(o, now + CANCEL_DELAY_S):.2f}"}
         o["left"] = min(o["left"], float(body["reduce_to"]))
         return 200, {"order_id": o["id"], "remaining_count": f"{o['left']:.2f}"}
 
@@ -351,6 +365,8 @@ class PaperExchange:
              "expires": float(body["expiration_time"]), "order_group_id": group, "line": []}
         o["ahead"] = self._level(o)
         self.orders[o["id"]] = o
+        if body["ticker"] in self.info:              # nothing traded since pricing: nothing to read
+            self.volume.setdefault(body["ticker"], self.info[body["ticker"]].volume)
         return 201, {"order_id": o["id"], "fill_count": "0.00", "remaining_count": body["count"]}
 
     def _group(self, method: str, path: str, body: dict | None, missing):
@@ -425,6 +441,54 @@ def verdict(rows: list, edge) -> str:
     return f"NO: {mean:+.2f}c a contract per game is not better than luck (about {luck:.2f}c)."
 
 
+def series_of(row) -> str:
+    return row["ticker"].split("-")[0]
+
+
+def by_series(rows: list) -> dict[str, tuple]:
+    """Bet type -> (games, average edge over Kalshi's last pre-game price, luck, contracts),
+    in dollars a contract after fees. Each game counts once."""
+    games: dict[str, dict] = defaultdict(lambda: defaultdict(lambda: [0.0, 0.0]))
+    for r in rows:
+        if r["close_mid"] is not None:
+            g = games[series_of(r)][r["game"]]
+            g[0] += r["n"] * (r["close_mid"] - r["price"]) - r["fee"]
+            g[1] += r["n"]
+    out = {}
+    for s, g in sorted(games.items()):
+        per = [won / n for won, n in g.values()]
+        mean = sum(per) / len(per)
+        luck = (2 * math.sqrt(sum((x - mean) ** 2 for x in per) / (len(per) - 1) / len(per))
+                if len(per) > 1 else math.inf)
+        out[s] = len(per), mean, luck, sum(n for _, n in g.values())
+    return out
+
+
+def without_best_game(rows: list) -> str:
+    """Is one lucky game carrying the result?"""
+    games: dict[str, list] = defaultdict(lambda: [0.0, 0.0])
+    for r in rows:
+        if r["close_mid"] is not None:
+            games[r["game"]][0] += r["n"] * (r["close_mid"] - r["price"]) - r["fee"]
+            games[r["game"]][1] += r["n"]
+    if len(games) < 3:
+        return ""
+    top = max(games, key=lambda g: games[g][0])
+    rest = [v for g, v in games.items() if g != top]
+    good = sum(v[0] > 0 for v in games.values())
+    return (f"  Without the best game: {100 * sum(v[0] for v in rest) / sum(v[1] for v in rest):+.2f}c a contract. "
+            f"{good} of {len(games)} games were above zero.")
+
+
+def given_up(ledger: Ledger, odds: str) -> dict[str, str]:
+    """Bet types our own fills say to stop trading -> why. See config.QUIT_GAMES."""
+    if not config.QUIT_GAMES:
+        return {}
+    return {s: f"{100 * mean:+.2f}c a contract over {n} games, at best {100 * (mean + luck):+.2f}c"
+            for s, (n, mean, luck, _) in by_series([r for r in ledger.rows() if r["odds"] == odds]).items()
+            if n >= config.QUIT_GAMES and mean + luck < config.QUIT_EDGE}
+
+
 def report(ledger: Ledger) -> str:
     out = []
     for odds in sorted({r["odds"] for r in ledger.rows()}):
@@ -451,6 +515,17 @@ def report(ledger: Ledger) -> str:
             part = [r for r in rows if lo <= r["pull_ts"] - r["ts"] < hi]
             if part:
                 out.append(f"  {label:36s}  {_average(part, less('close_mid'))}")
+        kinds = by_series(rows)
+        if len(kinds) > 1:
+            out.append("The same, last before pull, by bet type (each game counts once):")
+            for s, (n, mean, luck, size) in kinds.items():
+                out.append(f"  {s:36s}  {100 * mean:+.2f}c a contract, {size:,.0f} contracts, {n} game{'s' * (n != 1)}"
+                           + (f", give or take {100 * luck:.2f}c" if n > 1 else ""))
+        best = without_best_game(rows)
+        if best:
+            out.append(best)
+        for s, why in given_up(ledger, odds).items():
+            out.append(f"  STOPPED TRADING {s}: {why}")
         out.append("Ready for real money? " + verdict(rows, less("close_mid")))
         profit: dict[str, float] = defaultdict(float)
         for r in done:

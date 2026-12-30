@@ -80,6 +80,7 @@ class DemoClient:
         self.key = None if transport else load_key(key_path)
         self.transport = transport or self._http     # tests plug in a fake exchange
         self.sleep = sleep
+        self.stream = None                           # stream.BookStream, if there is one
 
     def _http(self, method: str, path: str, params: dict, body: dict | None):
         ts = str(int(time.time() * 1000))
@@ -145,7 +146,10 @@ class DemoClient:
         return float(b["balance_dollars"]) + float(b.get("portfolio_value_dollars") or 0)
 
     def depths(self, tickers: list[str]) -> dict[str, Depth]:
-        """Full order books, up to 100 markets per request."""
+        """Full order books: from the live copy if it's current, else up to 100 per request."""
+        live = self.stream.books(tickers) if self.stream and tickers else None
+        if live:
+            return {t: depth_from_api(b) for t, b in live.items()}
         out = {}
         for i in range(0, len(tickers), 100):
             data = self.call("GET", "/markets/orderbooks", {"tickers": tickers[i:i + 100]})

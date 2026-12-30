@@ -53,10 +53,11 @@ class Kalshi:
 
 
 class Base(unittest.TestCase):
-    LAG = EVERY = 0                                  # most tests: trades are known at once
+    LAG = EVERY = CANCEL = 0                         # most tests: trades and cancels are instant
 
     def setUp(self):
-        for name, value in (("TRADE_LAG_S", self.LAG), ("TRADES_EVERY_S", self.EVERY)):
+        for name, value in (("TRADE_LAG_S", self.LAG), ("TRADES_EVERY_S", self.EVERY),
+                            ("CANCEL_DELAY_S", self.CANCEL)):
             p = mock.patch.object(paper, name, value)
             p.start()
             self.addCleanup(p.stop)
@@ -178,6 +179,70 @@ class Fills(Base):
         self.om.client.depths([T])
         self.assertTrue(self.ex.groups[gid]["tripped"])
         self.assertEqual([o for o in self.ex.orders.values() if o["status"] == "resting"], [])
+
+
+class ManyLines(Base):
+    def test_trades_are_read_a_few_lines_at_a_time(self):
+        asked, refuse = [], [False]
+
+        def kalshi(url, retries=0):
+            if "/markets/trades" in url:
+                asked.append(url.split("ticker=")[1].split("&")[0])
+                if refuse[0]:
+                    raise urllib.error.HTTPError(url, 429, "busy", {}, None)
+                return {"trades": [], "cursor": ""}
+            return {"markets": [{"ticker": f"L{i:02d}", "volume_fp": "5"} for i in range(20)]}
+        self.ex.get = kalshi
+        for i in range(20):
+            self.ex.orders[i] = {"ticker": f"L{i:02d}", "end": 0.0, "created": NOW, "line": []}
+        refuse[0] = True
+        self.ex.read_trades()
+        self.assertEqual(len(asked), 1)                      # refused once: stop asking
+        refuse[0] = False
+        asked.clear()
+        for _ in range(3):
+            self.now += 5
+            self.ex.read_trades()
+            self.assertLessEqual(len(asked), 3 * paper.TRADE_READS)
+        self.assertEqual(set(asked), {f"L{i:02d}" for i in range(20)})       # nobody is starved
+
+    def test_no_trades_since_pricing_means_nothing_to_read(self):
+        base = Desired(T, "no", 40, 100, .40, GAME, KICK)
+        for known, reads in ((3.0, 0), (2.0, 1)):
+            self.ex, asked = self.exchange(), []
+            self.k.trades = []
+            for _ in range(3):
+                self.k.trade(NOW - 100, 39, 1)
+            self.ex.get = lambda url, retries=0: asked.append(url) or self.k(url)
+            self.ex.note([dataclasses.replace(base, volume=known)], {})
+            self.manager().reconcile([base], self.om.sync())
+            self.now += 10
+            self.ex.read_trades()
+            self.assertEqual(sum("/markets/trades" in u for u in asked), reads)
+
+
+class SlowCancels(Base):
+    CANCEL = .5
+
+    def test_a_trade_can_beat_our_cancel(self):
+        self.om.reconcile([Desired(T, "no", 40, 100, .40, GAME, KICK)], self.om.sync())
+        self.now += 10
+        self.om.cancel_all(sleep=lambda s: None)
+        gone = self.now
+        self.k.trade(gone + .3, 35, 40)                             # the cancel is still on its way
+        self.k.trade(gone + .7, 35, 40)                             # and now it has arrived
+        self.now += 5
+        self.ex.read_trades()
+        self.assertEqual(sum(r["n"] for r in self.ledger.rows()), 40)
+
+    def test_the_final_read_waits_for_slow_cancels(self):
+        self.om.reconcile([Desired(T, "no", 40, 100, .40, GAME, KICK)], self.om.sync())
+        self.now += 10
+        self.om.cancel_all(sleep=lambda s: None)
+        self.k.trade(self.now + .3, 35, 40)
+        with mock.patch.object(paper, "TRADE_LAG_S", 2):
+            self.assertTrue(self.ex.finish(sleep=lambda s: setattr(self, "now", self.now + s)))
+        self.assertEqual(sum(r["n"] for r in self.ledger.rows()), 40)
 
 
 class LateTrades(Base):
@@ -302,6 +367,43 @@ class Money(Base):
         self.now = self.ledger.rows()[0]["ts"] + 61
         self.ex.note([], {T: (GAME, .57, self.now)})                # e.g. waiting for inactives
         self.assertAlmostEqual(self.ledger.rows()[0]["m1"], .36)
+
+    def log_fill(self, series, game, edge, odds="sgo"):
+        self.ledger.add(ts=NOW, ticker=f"{series}-G{game}-X", game=f"nfl|G{game}", side="no", price=.50, n=100,
+                        fee=0, odds=odds, pull_ts=KICK, close_mid=.50 + edge)
+
+    def test_a_bet_type_that_keeps_losing_is_dropped(self):
+        for g in range(config.QUIT_GAMES):
+            self.log_fill("KXNFLREC", g, .01 + g % 2 / 1000)
+            self.log_fill("KXNFLTD", g, -.01 + g % 2 / 1000)
+            self.log_fill("KXNFLRSHYDS", g, -.001 + (-1) ** g * .05)         # loses, but it could be luck
+        self.assertEqual(set(paper.given_up(self.ledger, "sgo")), {"KXNFLTD"})
+        self.assertEqual(paper.given_up(self.ledger, "other rules"), {})
+        text = paper.report(self.ledger)
+        self.assertIn("by bet type", text)
+        self.assertIn("STOPPED TRADING KXNFLTD", text)
+        with mock.patch.object(config, "QUIT_GAMES", 0):
+            self.assertEqual(paper.given_up(self.ledger, "sgo"), {})
+
+    def test_one_lucky_game_is_called_out(self):
+        for g, edge in enumerate((.10, -.01, -.01)):
+            self.log_fill("KXNFLREC", g, edge)
+        self.assertIn("Without the best game: -1.00c a contract. 1 of 3", paper.report(self.ledger))
+
+    def test_changing_a_setting_starts_a_new_test(self):
+        a = mock.Mock(practice=False, nfl=True, max=None)
+        now = run_demo.rules(a)
+        self.assertEqual(run_demo.rules(a), now)
+        for name, value in (("FD_CURVE", 1.2), ("KALSHI_WEIGHT", {}), ("QUOTE_OPEN_HOURS_BEFORE_START", 3)):
+            with mock.patch.object(config, name, value):
+                self.assertNotEqual(run_demo.rules(a), now)
+        a.max = 5
+        self.assertNotEqual(run_demo.rules(a), now)
+
+    def test_a_bet_type_gets_enough_games_first(self):
+        for g in range(config.QUIT_GAMES - 1):
+            self.log_fill("KXNFLTD", g, -.01)
+        self.assertEqual(paper.given_up(self.ledger, "sgo"), {})
 
     def test_verdict_needs_enough_games_and_more_than_luck(self):
         def say(edges):

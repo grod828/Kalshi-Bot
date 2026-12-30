@@ -25,7 +25,9 @@ connection instead, each order expires by itself within 10 minutes.
 from __future__ import annotations
 
 import argparse
+import dataclasses
 import hashlib
+import json
 import dataclasses
 import os
 import signal
@@ -42,6 +44,7 @@ except ImportError:                                  # Windows has no fcntl
 import config
 import kalshi_client
 import paper
+import stream
 from audit import open_db, run_audit_pass
 from book import depth_from_api
 from guard import Guard, cap_account
@@ -63,7 +66,8 @@ def strategy() -> StratConfig:
 
 def in_line(places: dict) -> str:
     return (f"{places['first']} first in line, {places['tied']} tied for first"
-            + (f", {places['out']} left out (no room to be first within our limits)" if places["out"] else ""))
+            + (f", {places['out']} left out (no room to be first within our limits)" if places["out"] else "")
+            + (f", {places['unfunded']} more good lines the game's limit can't cover" if places.get("unfunded") else ""))
 
 
 def why_nothing(by_type: dict) -> str:
@@ -130,7 +134,7 @@ def step(om: OrderManager, guard: Guard, base: list, filled_at_plan: dict,
     om.pulled_by_kalshi.clear()
     guard.watch_fills(snap, ticker_game)
     guard.watch_books(base, depths, snap)
-    if om.pull(set(guard.paused), snap):
+    if om.pull(guard.games(), snap):
         snap = om.sync()                             # it may have filled on the way out
         guard.watch_fills(snap, ticker_game)
     ok, back = guard.allowed(base)
@@ -142,9 +146,10 @@ def step(om: OrderManager, guard: Guard, base: list, filled_at_plan: dict,
 
 
 def trade(om: OrderManager, make_plan, passes: int | None, interval: float,
-          sleep=time.sleep, stop_file: str = "", max_contracts: int | None = None) -> str:
+          sleep=time.sleep, stop_file: str = "", max_contracts: int | None = None, live=None) -> str:
     """A pricing pass every `interval` seconds, and a quick check (step) every
-    config.BOOK_SECONDS in between. Always ends by cancelling our orders.
+    config.BOOK_SECONDS in between, or with live order books (a stream.BookStream) as soon
+    as something moves. Always ends by cancelling our orders.
     make_plan(snap) -> (orders, odds), see plan()."""
     stop_file = stop_file or config.STOP_FILE
     cfg = StratConfig()
@@ -171,14 +176,21 @@ def trade(om: OrderManager, make_plan, passes: int | None, interval: float,
                 om.log(f"pass {n}: equity ${equity:,.2f}, " + ", ".join(f"{v} {k}" for k, v in did.items()))
                 if base:
                     om.log("        " + in_line(places)
-                           + (f"; {len(guard.paused)} games paused" if guard.paused else ""))
+                           + (f"; paused: {guard.summary()}" if guard.paused else ""))
                 if snap.filled:
                     om.log(f"        holding {sum(snap.filled.values()):g} contracts on {len(snap.filled)} "
                            f"lines; most at risk in one game ${max(snap.risk.values(), default=0):,.2f}, "
                            f"${sum(snap.risk.values()):,.2f} in all (limit ${om.account_cap:,.2f})")
                 if passes is None or n < passes:
                     due = started + interval                     # slow checks don't delay fresh odds
-                    for second in range(1, max(1, int(interval)) + 1):
+                    checked = om.clock()
+                    while live and om.clock() < due and not os.path.exists(stop_file):
+                        moved = live.wait(min(1.0, max(0.0, due - om.clock())))
+                        if base and (moved or om.clock() - checked >= config.BOOK_SECONDS):
+                            step(om, guard, base, filled_at_plan, max_contracts)
+                            checked = om.clock()
+                            sleep(config.STREAM_GAP_S)
+                    for second in range(1, 0 if live else max(1, int(interval)) + 1):
                         if os.path.exists(stop_file) or om.clock() >= due:
                             break                                # notices STOP within a second
                         sleep(1)
@@ -212,12 +224,24 @@ def terminate(*_):
     raise KeyboardInterrupt
 
 
+def settings_code(*extra) -> str:
+    """Short code for every setting that changes what we trade."""
+    values = {k: getattr(config, k) for k in config.POLICY_SETTINGS}
+    text = json.dumps([values, dataclasses.asdict(strategy()), extra], sort_keys=True,
+                      default=lambda v: sorted(v) if isinstance(v, (set, frozenset)) else str(v))
+    return hashlib.sha256(text.encode()).hexdigest()[:6]
+
+
 def rules(a) -> str:
     """What paper results are filed under, so different pricing rules never mix."""
     if a.practice:
         return "practice"
+    return f"{market_rules(a)}, settings {settings_code(a.max)}"
+
+
+def market_rules(a) -> str:
     if a.nfl:
-        return f"{config.VENDOR}, NFL, half Kalshi half FanDuel, {config.BLEND_MIN_EDGE * 100:g}c floor"
+        return f"{config.VENDOR}, NFL player markets, half Kalshi half FanDuel, {config.BLEND_MIN_EDGE * 100:g}c floor"
     return f"{config.VENDOR}, corners, {config.TOP_MIN_EDGE * 100:g}c floor, sized by edge"
 
 
@@ -229,14 +253,20 @@ def run_paper(vendor, con, a) -> None:
     om = OrderManager(kalshi_client.DemoClient("paper", "", transport=ex), "paper_orders.sqlite",
                       budget=cfg.event_budget)
 
+    quit_on = paper.given_up(ledger, rules(a))
+    for s, why in quit_on.items():
+        print(f"Not trading {s} any more: {why} (config.QUIT_GAMES)")
+
     def make_plan(snap):
         base, odds = plan(vendor, snap, con, env="prod")
+        base = [d for d in base if d.ticker.split("-")[0] not in quit_on]
         ex.note(base, odds)
         return base, odds
     print(f"PAPER TRADING: real prices, a pretend ${cfg.bankroll:,.0f}. Nothing is sent to Kalshi. "
           f"Ctrl-C or a {config.STOP_FILE} file stops it.")
+    ex.stream = stream.connect("prod", config.KALSHI_READ_KEY_ID, config.KALSHI_READ_KEY_PATH)
     signal.signal(signal.SIGTERM, terminate)
-    trade(om, make_plan, a.passes, a.interval, max_contracts=a.max)
+    trade(om, make_plan, a.passes, a.interval, max_contracts=a.max, live=ex.stream)
     print("Reading the last real trades (up to a minute; Ctrl-C to skip)...")
     try:
         complete = ex.finish()
@@ -254,7 +284,7 @@ def main() -> None:
     ap.add_argument("--practice", action="store_true", help="made-up FanDuel odds")
     ap.add_argument("--paper", action="store_true", help="real market data, simulated fills")
     ap.add_argument("--report", action="store_true", help="show paper trading results")
-    ap.add_argument("--nfl", action="store_true", help="NFL touchdowns instead of soccer corners")
+    ap.add_argument("--nfl", action="store_true", help="NFL player markets (touchdowns, catches, yards) instead of soccer corners")
     ap.add_argument("--passes", type=int)
     ap.add_argument("--interval", type=float, default=config.DEMO_LOOP_SECONDS)
     ap.add_argument("--open-hours", type=float)
@@ -321,8 +351,10 @@ def main() -> None:
     om = OrderManager(client, budget=StratConfig().event_budget)
     print(f"DEMO site only: {kalshi_client.DEMO_HOST}. Ctrl-C or a {config.STOP_FILE} file stops it.")
 
+    client.stream = stream.connect("demo", config.KALSHI_DEMO_KEY_ID, config.KALSHI_DEMO_KEY_PATH)
     signal.signal(signal.SIGTERM, terminate)
-    trade(om, lambda snap: plan(vendor, snap, con), a.passes, a.interval, max_contracts=a.max)
+    trade(om, lambda snap: plan(vendor, snap, con), a.passes, a.interval, max_contracts=a.max,
+          live=client.stream)
 
 
 if __name__ == "__main__":

@@ -25,13 +25,15 @@ ALL_SERIES = {
     "nfl_rec_yds": ["KXNFLRECYDS"],   # receiving yards ladders
     "nfl_first_td": ["KXNFLFIRSTTD"], # first TD scorer: one market per player/D-ST/No TD
     "nfl_attd": ["KXNFLTD"],          # anytime TD: "Nico Collins: 1+ touchdowns" (1+ only)
+    "nfl_multi_td": ["KXNFLTD"],      # the same series' 2+ and 3+ touchdown lines
+    "nfl_rec": ["KXNFLREC"],          # "Sam LaPorta: 4+ receptions" ladders
 }
 # The pilot (Dec 2026): soccer total corners only: we SELL the over with resting
 # NO bids on "9+ corners"; Kalshi users buying the over (YES) fill them. We win
 # if it goes under, and never take liquidity.
 # KALSHI_MARKET_SET=all brings back the NFL markets and MLB HR.
 PILOT_TYPES = ("corners",)
-NFL_TYPES = ("nfl_first_td", "nfl_attd")   # priced from FanDuel alone
+NFL_TYPES = ("nfl_first_td", "nfl_attd", "nfl_multi_td", "nfl_rec", "nfl_rec_yds", "nfl_rush_yds")
 KALSHI_MARKET_SET = os.getenv("KALSHI_MARKET_SET", "pilot")      # "pilot" | "nfl" | "all"
 KALSHI_SERIES = (ALL_SERIES if KALSHI_MARKET_SET == "all"
                  else {t: ALL_SERIES[t] for t in
@@ -47,7 +49,7 @@ VENDOR_HOURS_AHEAD = None
 # milestone overs retail likes (bid NO), like holding "under 40 yards".
 QUOTE_SIDE = {"mlb_hr": "yes", "corners": "no",
               "nfl_rush_yds": "no", "nfl_rec_yds": "no", "nfl_first_td": "no",
-              "nfl_attd": "no"}
+              "nfl_attd": "no", "nfl_multi_td": "no", "nfl_rec": "no"}
 
 # ---- FanDuel-priced markets ----
 # Fair value from FanDuel instead of the sharp consensus:
@@ -63,6 +65,15 @@ FD_ASSUMED_JUICE = 0.05
 # match to Kalshi (2-16%). Too high a number makes us overpay on every line at once, so we
 # stay at the low end of what the data supports.
 FD_JUICE = {"nfl_attd": 0.08}
+# Player ladders (4+ catches, 50+ yards, 2+ touchdowns), when run_demo.py trades: FanDuel's
+# price at exactly Kalshi's number. With an over and an under there, the vig comes off both.
+# With only an over, FanDuel pads longshots most: against Kalshi's middle, 1.07x on likely
+# outcomes, 1.11x near 25%, 1.23x near 15% and 1.45x near 6% (191 lines, Dec 31, 2026 game).
+# fair = the lower of p ** FD_CURVE and p / FD_CURVE_MIN; set a little under what we measured,
+# because assuming too much padding makes us overpay.
+FD_LADDER_TYPES = {"nfl_multi_td", "nfl_rec", "nfl_rec_yds", "nfl_rush_yds"}
+FD_CURVE = 1.08
+FD_CURVE_MIN = 1.06
 # ...unless a sharp book (SHARP_BOOKS, weighted by pricing.DEFAULT_WEIGHTS: Pinnacle 50%,
 # Circa 30%, Bookmaker 20%) has a fresh two-sided price on the line: then fair value is
 # the sharp one, and FanDuel only sets what we must beat. Needs a plan with those books
@@ -81,6 +92,10 @@ DEVIG = "power"
 QUOTE_RULES = {
     "nfl_first_td": {"improvement": 0.0},
     "nfl_attd": {"improvement": 0.0},
+    "nfl_multi_td": {"improvement": 0.0},
+    "nfl_rec": {"improvement": 0.0},
+    "nfl_rec_yds": {"improvement": 0.0},
+    "nfl_rush_yds": {"improvement": 0.0},
     # corners: the Kalshi over-buyer gets FanDuel's OVER odds + 3 points
     # (FanDuel over +100 -> they get +103; we hold the under/NO at -103)
     "corners": {"improvement": 0.0, "improvement_odds": 3},
@@ -98,7 +113,7 @@ FIELD_OUTCOME_BUDGET_FRAC = 0.5
 
 # ---- Player yardage ladders (ladders.py) ----
 # Rungs are priced from a lognormal fitted to the player's sharp lines.
-LADDER_TYPES = {"nfl_rush_yds", "nfl_rec_yds"}
+LADDER_TYPES = {"nfl_rush_yds", "nfl_rec_yds", "nfl_rec", "nfl_multi_td"}
 # Spread of ln(yards) used when sharps quote only ONE line for a player.
 # PLACEHOLDERS: calibrate from settled results / multi-line sharp fits.
 LADDER_SIGMA = {"nfl_rush_yds": 0.60, "nfl_rec_yds": 0.70}
@@ -134,7 +149,7 @@ LINEUP_RISK_TYPES = {"mlb_hr"}       # player props only; not whole-game corners
 # NFL teams name their inactive players 90 minutes before kickoff. Until then our player
 # props need the extra edge above; around it we have no orders at all; after it, the news
 # is out and the normal floor applies.
-INACTIVES_TYPES = {"nfl_rush_yds", "nfl_rec_yds", "nfl_first_td", "nfl_attd"}
+INACTIVES_TYPES = set(NFL_TYPES)
 INACTIVES_QUIET_MIN = (100, 60)      # out from this many minutes before kickoff, back at this
 
 # ---- Demo order placing (order_manager.py, run_demo.py) ----
@@ -143,6 +158,9 @@ ORDER_TTL_S = 600                # every order expires by itself after this, or 
                                  # kickoff pull if sooner: covers a crash or lost connection
 ORDER_RENEW_S = 120              # replace an order this close to its own expiry
 DEMO_LOOP_SECONDS = 60           # full pricing pass; the free odds plan can't take a 10s loop
+STREAM_GAP_S = 0.5               # with live order books: check as soon as one moves, this far apart
+KALSHI_READ_KEY_ID = os.getenv("KALSHI_READ_KEY_ID", "")         # read-only key from kalshi.com, only for
+KALSHI_READ_KEY_PATH = os.getenv("KALSHI_READ_KEY_PATH", "kalshi_read.key")     # live books in --paper
 BOOK_SECONDS = 2                 # between passes: re-read Kalshi's books, stay first in line
 # Every order is at the top of Kalshi's book or not there at all (top_of_book.py). To be
 # first, run_demo.py bids down to this edge after fees, less than quoting.Config.min_edge's
@@ -154,7 +172,8 @@ TOP_MIN_EDGE = 0.01
 # Over 91 games (Nov-Dec 2026) both predicted who scored equally well, so the money is in
 # being paid the gap between buyers and sellers, not in disagreeing with Kalshi. Picked on
 # games before Dec 13 and checked on those after. Markets not listed: FanDuel only.
-KALSHI_WEIGHT = {"nfl_attd": 0.5}
+KALSHI_WEIGHT = {"nfl_attd": 0.5, "nfl_multi_td": 0.5, "nfl_rec": 0.5, "nfl_rec_yds": 0.5,
+                 "nfl_rush_yds": 0.5}
 BLEND_MIN_EDGE = 0.0025          # least edge after fees against that blend (--min-edge)
 BLEND_MAX_GAP = 0.03             # no order if Kalshi and FanDuel are further apart than this
 BLEND_FULL_EDGE = 0.01           # full stake from here; never under half, so small moves in
@@ -167,6 +186,20 @@ LEAD_MIN_SHARE = 0.10
 # Stake grows with the edge after fees at the price we actually bid: full size from here,
 # a third of it at a third of this edge, nothing at break-even.
 FULL_SIZE_EDGE = 0.03
+# With more good lines than the game's cap can cover, money goes where each dollar should earn
+# most: edge times the contracts likely to fill, guessed as this share of what the line traded.
+# Edge alone would pick quiet lines that never fill.
+FILL_SHARE = 0.05
+# Each contract we already hold on the same outcome makes the next one worth less to us: by
+# p x (1 - p) / bankroll dollars. That is Avellaneda-Stoikov's inventory shift with the
+# caution of someone maximizing long-run growth. 1 = that amount, 0 = off.
+INVENTORY_AVERSION = 1.0
+# What resting sellers of the over really kept, dollars a contract after fees, against the last
+# pre-game price: scout.py, 32 games each to Dec 28, 2026. Averaged with our own edge to decide
+# which lines get the money first; it never changes a price. Unlisted: our own edge alone.
+MEASURED_EDGE = {"KXNFLREC": 0.0066, "KXNFLRSHYDS": 0.0042, "KXNFLRECYDS": 0.0032, "KXNFLTD": 0.0}
+MIN_LINE_RISK = 40               # dollars: least put on a line we fund
+MAX_PLAYER_SHARE = 0.25          # most of a game's cap resting or held on one player
 LEAD_SLACK_CENTS = 1             # leading by this much more than needed isn't worth a reprice
 MAX_FAILED_PASSES = 3            # failed passes in a row before the bot stops
 MAX_DAILY_LOSS = 0.03            # stop if equity falls this far from the day's first reading
@@ -177,7 +210,11 @@ MAX_DAILY_LOSS = 0.03            # stop if equity falls this far from the day's 
 # 2026) it went off on 3, all real moves (one ran 36c to 59c), and never on the other 81.
 # A 60s window missed one of the three.
 NEWS_JUMP_CENTS = 3              # Kalshi's price moves this much...
-NEWS_WINDOW_S = 300              # ...within this long
+NEWS_WINDOW_S = 300              # ...within this long: that PLAYER's lines come down
+NEWS_GAME_JUMP_CENTS = 6         # a move this big, or jumps on this many players, stops the
+NEWS_GAME_PLAYERS = 3            # whole game. On Dec 28 (Giants-Lions, 284 lines) one receiver
+                                 # set off all 19 of the 3c alarms: pausing the game for those
+                                 # would have cost 23 of the last 58 minutes; none moved 5c
 NEWS_MIN_DEPTH = 20              # ignore bids until this many contracts add up: a tiny
                                  # order can't move our idea of the price, or scare us off
 NEWS_MAX_GAP_CENTS = 10          # a wider bid-ask gap than this isn't a real price
@@ -186,7 +223,8 @@ FILL_WINDOW_S = 60               # fills on this many lines, or for this share o
 FILL_LINES = 8                   # game's cap, inside the window: someone knows something.
                                  # At 3 lines, 91 replayed games were paused 34% of the last
                                  # hour, and the fills that followed were no worse than others
-FILL_BURST_FRAC = 0.25
+FILL_LINES_SHARE = 0.40          # ...or this share of the lines we have up, if that's more
+FILL_BURST_FRAC = 0.40           # tested together with FILL_LINES = 8
 NEWS_PAUSE_S = 60                # stay out at least this long, then wait for newer odds
 STOP_FILE = "STOP"               # create this file to pull everything and stop
 
@@ -225,7 +263,7 @@ OVERRIDES_CSV = "overrides.csv"
 # ---- Phase 1 gate: judged PER SPORT (both parts must pass for a sport) ----
 SPORT_OF = {"mlb_hr": "mlb", "corners": "soccer",
             "nfl_rush_yds": "nfl", "nfl_rec_yds": "nfl", "nfl_first_td": "nfl",
-            "nfl_attd": "nfl"}
+            "nfl_attd": "nfl", "nfl_multi_td": "nfl", "nfl_rec": "nfl"}
 # Part 1: avg distinct games with >= 1 mapped line, per day or per week.
 # Weeks run Tuesday-Monday (one NFL week Thu-Mon; one soccer round Fri-Mon).
 # PLACEHOLDER thresholds; set them from what each sport can actually supply:
@@ -238,3 +276,23 @@ GATE_MIN_QUOTABLE_FRAC = 0.30    # part 2: share of priced lines with a non-empt
 # Live and mock runs get separate DBs so fixture passes never pollute real stats.
 AUDIT_DB = os.getenv("AUDIT_DB", "phase1_audit_live.sqlite" if KALSHI_MARKETS == "live"
                      else "phase1_audit.sqlite")
+
+# --- scout.py: which series it studies, and how sure it must be ---
+# Paper results are filed under a code made from these settings, so changing one starts a new
+# test instead of blending into the old results. Raise POLICY when the trading logic changes.
+POLICY = 1
+POLICY_SETTINGS = (
+    "POLICY", "VENDOR", "FD_JUICE", "FD_CURVE", "FD_CURVE_MIN", "SHARP_FIRST", "KALSHI_WEIGHT", "BLEND_MIN_EDGE",
+    "BLEND_FULL_EDGE", "BLEND_MAX_GAP", "BLEND_HOLD_SLACK", "TOP_MIN_EDGE", "FULL_SIZE_EDGE", "FILL_SHARE",
+    "INVENTORY_AVERSION", "MEASURED_EDGE", "MIN_LINE_RISK", "MAX_PLAYER_SHARE", "LEAD_MIN_CONTRACTS",
+    "LEAD_MIN_SHARE", "LEAD_SLACK_CENTS", "MAX_QUOTE_AGE_S", "QUOTE_OPEN_HOURS_BEFORE_START",
+    "QUOTE_PULL_MIN_BEFORE_START", "INACTIVES_QUIET_MIN", "LINEUP_WINDOW_EXTRA_EDGE", "NEWS_JUMP_CENTS",
+    "NEWS_WINDOW_S", "NEWS_GAME_JUMP_CENTS", "NEWS_GAME_PLAYERS", "NEWS_ODDS_MOVE", "NEWS_PAUSE_S",
+    "FILL_LINES", "FILL_LINES_SHARE", "FILL_BURST_FRAC", "FILL_WINDOW_S", "NFL_TYPES")
+# A bet type stops trading in paper once its own fills say it isn't worth it: after this many
+# games, even the lucky end of its edge over Kalshi's last pre-game price is under QUIT_EDGE.
+QUIT_GAMES = 10                  # 0 turns this off
+QUIT_EDGE = 0.002                # dollars a contract
+SCOUT_SERIES = ["KXNFLTD", "KXNBAPTS", "KXNHLTOTAL"]
+SCOUT_MIN_GAMES = 20             # fewer finished games than this proves nothing
+SCOUT_LINES = 25                 # lines studied per game, drawn by lot

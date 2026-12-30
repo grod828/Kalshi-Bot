@@ -2,15 +2,17 @@
 out until the odds have caught up.
 
 Checked every config.BOOK_SECONDS, one game at a time. Any of these pauses the game:
-  book jump     Kalshi's price moved NEWS_JUMP_CENTS or more within NEWS_WINDOW_S
-  book emptied  a market that had real bids on both sides no longer does
-  odds move     the sportsbooks' fair price moved NEWS_ODDS_MOVE or more between passes
+  book jump     Kalshi's price moved NEWS_GAME_JUMP_CENTS or more within NEWS_WINDOW_S, or
+                NEWS_JUMP_CENTS on NEWS_GAME_PLAYERS different players
+  odds move     the sportsbooks' fair price moved that much between passes
   odds pulled   the sportsbooks took down half or more of the game's lines
-  fast fills    FILL_LINES lines, or FILL_BURST_FRAC of the game's cap, filled within
+  fast fills    FILL_LINES lines (FILL_LINES_SHARE of ours if more), or FILL_BURST_FRAC of the game's cap, filled within
                 FILL_WINDOW_S
   Kalshi pulled our orders before they expired: its own fill limit tripped (order
                 groups, order_manager.py) or the market was paused
-A paused game comes back after NEWS_PAUSE_S, line by line, and only on odds confirmed
+On NFL player markets, a smaller jump, or bids vanishing, pauses only that player's lines. On
+other markets it pauses the game.
+A paused game or player comes back after NEWS_PAUSE_S, line by line, and only on odds confirmed
 AFTER the alarm. A new alarm restarts the clock. Our own orders never set it off.
 
 Separately, any line whose odds are older than MAX_QUOTE_AGE_S is pulled.
@@ -27,23 +29,54 @@ from book import Depth
 from quoting import Desired
 
 
+def player_of(ticker: str) -> str | None:
+    """KXNFLREC-26DEC28NYGDET-DETSLAPORTA87-4 -> 'DETSLAPORTA87'; None off player markets."""
+    parts = ticker.split("-")
+    return parts[2] if parts[0].startswith("KXNFL") and len(parts) > 2 else None
+
+
 class Guard:
     def __init__(self, budget: float, clock=time.time, log=lambda game, what, detail: None):
         self.budget, self.clock, self.log = budget, clock, log
-        self.paused: dict[str, float] = {}           # game -> when the latest alarm went off
+        self.paused: dict = {}                       # game or (game, player) -> latest alarm
+        self.jumped: deque = deque()                 # (ts, game, player) of recent price jumps
+        self.posted: dict[str, int] = {}             # game -> lines we had up
         self.mids: dict[str, deque] = defaultdict(deque)     # ticker -> (ts, price)
         self.fills: deque = deque()                  # (ts, game, ticker, dollars)
         self.held: dict[str, float] | None = None    # ticker -> contracts at the last check
         self.odds: dict[str, tuple] = {}             # ticker -> (game, fair, odds time)
 
-    def pause(self, game: str, why: str) -> None:
-        if game not in self.paused:
-            self.log(game, "PAUSED", why)
-        self.paused[game] = self.clock()
+    def pause(self, game: str, why: str, player: str | None = None) -> None:
+        key = (game, player) if player else game
+        if key not in self.paused:
+            self.log(game, "PAUSED", f"{player} only: {why}" if player else why)
+        self.paused[key] = self.clock()
+
+    def games(self) -> set[str]:
+        return {k for k in self.paused if isinstance(k, str)}
+
+    def summary(self) -> str:
+        g, p = len(self.games()), len(self.paused) - len(self.games())
+        return ", ".join(f"{n} {w}{'s' if n > 1 else ''}" for n, w in ((g, "game"), (p, "player")) if n)
+
+    def jump(self, d_game: str, ticker: str, cents: float, why: str) -> None:
+        """A price moved: stop the player, or the game if it's big or widespread."""
+        now, player = self.clock(), player_of(ticker)
+        while self.jumped and now - self.jumped[0][0] > config.NEWS_WINDOW_S:
+            self.jumped.popleft()
+        if player:
+            self.jumped.append((now, d_game, player))
+        players = {p for _, g, p in self.jumped if g == d_game}
+        whole = (not player or cents >= config.NEWS_GAME_JUMP_CENTS - 1e-9
+                 or len(players) >= config.NEWS_GAME_PLAYERS)
+        self.pause(d_game, why, None if whole else player)
 
     # ----------------------------------------------------------------- alarms
     def watch_books(self, base: list[Desired], depths: dict[str, Depth], snap) -> None:
         now = self.clock()
+        self.posted = defaultdict(int)
+        for d in base:
+            self.posted[d.game] += bool(snap.own_size(d.ticker, d.side))
         for d in base:
             if d.ticker not in depths:
                 continue
@@ -54,12 +87,12 @@ class Guard:
                 seen.popleft()
             if mid is None:
                 if seen:
-                    self.pause(d.game, f"bids disappeared on {d.ticker}")
+                    self.pause(d.game, f"bids disappeared on {d.ticker}", player_of(d.ticker))
                     seen.clear()
                 continue
             far = max(seen, key=lambda s: abs(s[1] - mid), default=None)
             if far and abs(far[1] - mid) >= config.NEWS_JUMP_CENTS:
-                self.pause(d.game, f"Kalshi moved {far[1]:g}c to {mid:g}c on {d.ticker}")
+                self.jump(d.game, d.ticker, abs(far[1] - mid), f"Kalshi moved {far[1]:g}c to {mid:g}c on {d.ticker}")
                 seen.clear()                         # measure the next move from here
             seen.append((now, mid))
 
@@ -73,10 +106,11 @@ class Guard:
             moved = [(abs(odds[t][1] - o[1]), t) for t, o in was.items() if t in odds]
             if len(gone) * 2 >= len(was) > 0:
                 self.pause(game, f"the sportsbooks took down {len(gone)} of {len(was)} lines")
-            elif moved and max(moved)[0] >= config.NEWS_ODDS_MOVE - 1e-9:
-                t = max(moved)[1]
-                self.pause(game, f"the fair price moved {was[t][1] * 100:.1f}c to "
-                                 f"{odds[t][1] * 100:.1f}c on {t}")
+            else:
+                for by, t in sorted(moved, reverse=True):
+                    if by >= config.NEWS_ODDS_MOVE - 1e-9:
+                        self.jump(game, t, by * 100, f"the fair price moved {was[t][1] * 100:.1f}c to "
+                                                     f"{odds[t][1] * 100:.1f}c on {t}")
 
     def watch_fills(self, snap, game_of) -> None:
         now = self.clock()
@@ -91,7 +125,7 @@ class Guard:
         for game in {f[1] for f in self.fills}:
             lines = {f[2] for f in self.fills if f[1] == game}
             dollars = sum(f[3] for f in self.fills if f[1] == game)
-            if len(lines) >= config.FILL_LINES or dollars >= config.FILL_BURST_FRAC * self.budget:
+            if len(lines) >= max(config.FILL_LINES, config.FILL_LINES_SHARE * self.posted.get(game, 0)) or dollars >= config.FILL_BURST_FRAC * self.budget:
                 self.pause(game, f"{len(lines)} lines (${dollars:,.0f}) filled within {config.FILL_WINDOW_S}s")
                 self.fills = deque(f for f in self.fills if f[1] != game)
 
@@ -101,15 +135,20 @@ class Guard:
         now, ok, back = self.clock(), [], []
         waiting = set()
         for d in base:
-            since = self.paused.get(d.game)
-            if since is not None and (now - since < config.NEWS_PAUSE_S or d.odds_ts <= since):
-                waiting.add(d.game)
+            keys = [k for k in (d.game, (d.game, player_of(d.ticker))) if k in self.paused]
+            stuck = [k for k in keys if now - self.paused[k] < config.NEWS_PAUSE_S
+                     or d.odds_ts <= self.paused[k]]
+            if stuck:
+                waiting.update(stuck)
             elif now - d.odds_ts <= config.MAX_QUOTE_AGE_S:
                 ok.append(d)
-        for game in {d.game for d in base} & set(self.paused) - waiting:
-            del self.paused[game]
-            self.log(game, "resumed", "fresh odds since the alarm")
-            back.append(game)
+        seen = {d.game for d in base} | {(d.game, player_of(d.ticker)) for d in base}
+        for key in seen & set(self.paused) - waiting:
+            del self.paused[key]
+            whole = isinstance(key, str)
+            self.log(key if whole else key[0], "resumed", ("" if whole else f"{key[1]}: ") + "fresh odds since the alarm")
+            if whole:
+                back.append(key)
         return ok, back
 
 
