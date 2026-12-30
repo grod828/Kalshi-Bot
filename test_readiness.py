@@ -166,7 +166,8 @@ class Sunday(unittest.TestCase):
             def depths(self, tickers):
                 asked.append(set(tickers))
                 return {t: Depth() for t in tickers}
-        om = mock.Mock(client=Ex(), pulled_by_kalshi={}, clock=time.time, budget=2000, account_cap=1e9)
+        om = mock.Mock(client=Ex(), pulled_by_kalshi={}, clock=time.time, budget=2000, account_cap=1e9,
+                       halted={}, check=None)
         om.sync.return_value, om.pull.return_value = Snapshot(), 0
         guard = mock.Mock(paused={})
         guard.allowed.side_effect = lambda b: (b, [])

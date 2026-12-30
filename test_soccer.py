@@ -176,7 +176,7 @@ class Flags(unittest.TestCase):
             self.assertEqual(e.exception.code, 2, argv)
 
     def test_results_are_filed_apart(self):
-        names = {run_demo.rules(mock.Mock(practice=False, nfl=n, soccer=s, kalshi_only=k, max=None))
+        names = {run_demo.rules(mock.Mock(practice=False, universal=False, nfl=n, soccer=s, kalshi_only=k, max=None))
                  for n, s, k in ((1, 0, 0), (0, 0, 0), (0, 1, 0), (0, 1, 1))}
         self.assertEqual(len(names), 4)
 

@@ -210,6 +210,8 @@ FILL_SHARE = 0.05
 # p x (1 - p) / bankroll dollars. That is Avellaneda-Stoikov's inventory shift with the
 # caution of someone maximizing long-run growth. 1 = that amount, 0 = off.
 INVENTORY_AVERSION = 1.0
+EVENT_CORRELATION = 0.0          # share of what we hold elsewhere in the same game that counts too
+                                 # (--universal sets it from config.yaml)
 # What resting sellers of the over really kept, dollars a contract after fees, against the last
 # pre-game price: scout.py, 32 games each to Dec 28, 2026. Averaged with our own edge to decide
 # which lines get the money first; it never changes a price. Unlisted: our own edge alone.

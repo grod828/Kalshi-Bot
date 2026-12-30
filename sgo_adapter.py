@@ -86,7 +86,7 @@ YES_SIDES, NO_SIDES = {"yes", "over"}, {"no", "under"}
 # What this adapter relies on in SGO's API, checked against the OpenAPI spec by
 # tools/sgo_spec.py --check. Keep in step with events() and parse_events().
 REQUEST_PARAMS = ("leagueID", "oddsAvailable", "started", "oddID", "includeOpposingOdds",
-                  "bookmakerID", "includeAltLines", "startsBefore", "limit", "cursor")
+                  "bookmakerID", "includeAltLines", "startsAfter", "startsBefore", "limit", "cursor")
 RESPONSE_FIELDS = (            # path inside one event; {} = any key, [] = any item
     ("eventID",), ("leagueID",), ("status", "startsAt"), ("status", "started"), ("status", "cancelled"),
     ("teams", "home", "names", "long"), ("teams", "away", "names", "long"),
@@ -221,12 +221,9 @@ class SportsGameOddsAdapter:
                 out.setdefault(lg, []).extend(o for o in odd_ids if o not in out.get(lg, []))
         return out
 
-    def events(self, league: str, odd_ids: list[str]) -> list[dict]:
-        if league in _PLAN["leagues"]:
-            return []
+    def params(self, league: str, odd_ids: list[str]) -> dict:
         wanted = sorted({SGO_BOOK.get(b, b) for b in config.SHARP_BOOKS + config.RETAIL_BOOKS
-                         + config.RECORD_BOOKS}
-                        - _PLAN["books"])
+                         + config.RECORD_BOOKS} - _PLAN["books"])
         params = {"leagueID": league, "oddsAvailable": "true", "started": "false",
                   "oddID": ",".join(odd_ids), "includeOpposingOdds": "true",
                   "bookmakerID": ",".join(wanted), "limit": self.limit}
@@ -237,6 +234,12 @@ class SportsGameOddsAdapter:
         if config.VENDOR_HOURS_AHEAD:
             end = dt.datetime.now(dt.timezone.utc) + dt.timedelta(hours=config.VENDOR_HOURS_AHEAD)
             params["startsBefore"] = min(params.get("startsBefore", "9999"), end.strftime("%Y-%m-%dT%H:%M:%SZ"))
+        return params
+
+    def events(self, league: str, odd_ids: list[str]) -> list[dict]:
+        if league in _PLAN["leagues"]:
+            return []
+        params = self.params(league, odd_ids)
         assert set(params) <= set(REQUEST_PARAMS), "add new params to REQUEST_PARAMS"
         headers = {"x-api-key": self.api_key} if self.api_key else {}
         out, cursor = [], ""

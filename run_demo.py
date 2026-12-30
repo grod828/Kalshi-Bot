@@ -10,6 +10,8 @@
                                           for goalscorers and corners
   python run_demo.py --paper --soccer --kalshi-only     no sportsbook odds needed: priced
                                           from Kalshi's own middle price
+  python run_demo.py --paper --universal  every sport and market in config.yaml; narrow it
+                                          with --leagues NFL,NBA
   python run_demo.py --report             what paper trading has made so far
 
   --min-edge C      least edge after fees, in cents (default 0.25 on anytime touchdowns, 1 elsewhere)
@@ -163,7 +165,7 @@ def step(om: OrderManager, guard: Guard, base: list, filled_at_plan: dict,
     om.pulled_by_kalshi.clear()
     guard.watch_fills(snap, ticker_game)
     guard.watch_books(base, depths, snap)
-    if om.pull(guard.games(), snap):
+    if om.pull(guard.games() | set(om.halted), snap):
         snap = om.sync()                             # it may have filled on the way out
         guard.watch_fills(snap, ticker_game)
     ok, back = guard.allowed(base)
@@ -172,6 +174,8 @@ def step(om: OrderManager, guard: Guard, base: list, filled_at_plan: dict,
     if looked is not None:
         ok = [d for d in ok if d.ticker in depths]
     want, places = top_of_book.target(ok, filled_at_plan, snap, depths, max_contracts, om.budget)
+    if om.check:
+        want = om.check(want)                        # no line priced against its neighbours
     want = cap_account(want, sum(snap.risk.values()), om.account_cap)
     return snap, om.reconcile(want, snap, depths), places
 
@@ -282,6 +286,8 @@ def rules(a) -> str:
 
 
 def market_rules(a) -> str:
+    if a.universal:
+        return f"any-sport engine ({', '.join(a.leagues or ['all leagues'])}), config.yaml {a.settings_code}"
     if a.kalshi_only:
         return f"Kalshi's own prices only, soccer goalscorers and corners, {config.BLEND_MIN_EDGE * 100:g}c floor"
     if a.soccer:
@@ -306,8 +312,16 @@ def run_paper(vendor, con, a) -> None:
     for s, why in quit_on.items():
         print(f"Not trading {s} any more: {why} (config.QUIT_GAMES)")
 
+    if a.universal:
+        om.check = vendor.hold_together
+
     def make_plan(snap):
-        base, odds = plan(vendor, snap, con, env="prod", keep=ex.recorder)
+        if a.universal:
+            base, odds = vendor.plan(keep=ex.recorder)
+            om.halted = vendor.halted
+            print("        " + vendor.summary())
+        else:
+            base, odds = plan(vendor, snap, con, env="prod", keep=ex.recorder)
         base = [d for d in base if d.ticker.split("-")[0] not in quit_on]
         ex.note(base, odds)
         return base, odds
@@ -337,6 +351,9 @@ def main() -> None:
     ap.add_argument("--soccer", action="store_true", help="soccer goalscorers and corners")
     ap.add_argument("--kalshi-only", action="store_true",
                     help="with --paper --soccer: price from Kalshi alone, no sportsbook odds")
+    ap.add_argument("--universal", action="store_true",
+                    help="with --paper: every sport and market listed in config.yaml")
+    ap.add_argument("--leagues", type=lambda s: s.upper().split(","), help="with --universal: only these, e.g. NBA,NHL")
     ap.add_argument("--passes", type=int)
     ap.add_argument("--interval", type=float, default=config.DEMO_LOOP_SECONDS)
     ap.add_argument("--open-hours", type=float)
@@ -353,6 +370,10 @@ def main() -> None:
         ap.error("--nfl and --soccer are separate runs: choose one")
     if a.kalshi_only and not (a.soccer and (a.paper or a.dry)) or a.kalshi_only and a.practice:
         ap.error("--kalshi-only goes with --paper --soccer")
+    if a.universal and (not a.paper or a.practice or a.nfl or a.soccer or a.kalshi_only):
+        ap.error("--universal goes with --paper alone (add --leagues to narrow it)")
+    if a.leagues and not a.universal:
+        ap.error("--leagues goes with --universal")
     if a.soccer and a.practice:
         ap.error("--practice covers corners or --nfl; for goalscorers use --paper --soccer")
     if a.report:
@@ -370,7 +391,15 @@ def main() -> None:
         config.KALSHI_SERIES = {t: config.ALL_SERIES[t] for t in config.NFL_TYPES}
     elif a.soccer:
         config.KALSHI_SERIES = {t: config.ALL_SERIES[t] for t in config.SOCCER_TYPES}
-    if a.practice:
+    if a.universal:
+        import settings
+        import universal
+        cfg = settings.load()
+        a.settings_code = hashlib.sha256(json.dumps(cfg, sort_keys=True).encode()).hexdigest()[:6]
+        if a.open_hours:
+            cfg["safety"]["open_hours"] = a.open_hours
+        vendor = universal.Universal(cfg, a.leagues)
+    elif a.practice:
         import practice
         vendor = practice.PracticeOdds(nfl=a.nfl)
         if a.nfl:
