@@ -5,7 +5,7 @@ with real odds the demo bot would have nothing to place. Both sets start from Ka
 PRODUCTION prices:
   corners  a FanDuel over/under around the middle of Kalshi's bid and ask, plus typical vig
   NFL      anytime TD: a FanDuel price that puts our order level with Kalshi's best offer.
-           run_demo.py also assumes NFL_JUICE instead of the real 5%, or nothing would post
+           run_demo.py also assumes NFL_JUICE instead of the measured 8%, or nothing would post
 
 They say nothing about whether either market is profitable: fair value here is just
 Kalshi's own price. run_demo.py --practice is the only thing that uses them.
@@ -22,8 +22,8 @@ from pricing import BookQuote, prob_to_american
 # anonymous reads that come too fast, so ask for as little as possible.
 SERIES = {"corners": ["KXEPLCORNERS", "KXLALIGACORNERS"]}
 NFL_SERIES = {"nfl_attd": ["KXNFLTD"]}
-# Practice only; the real assumption is config.FD_ASSUMED_JUICE. High enough that
-# prices from about 18c to 42c still post in the last 4 hours, when player props need 3c.
+# Practice only; the real number is config.FD_JUICE. High enough that
+# prices from about 18c to 42c still post until the NFL inactives list, when player props need 1c more.
 NFL_JUICE = 0.25
 VIG = 0.07        # both sides' implied probabilities add up to 1.07
 

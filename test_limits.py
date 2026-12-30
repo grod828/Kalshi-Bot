@@ -9,7 +9,7 @@ from fees import FeeSchedule
 from mapping import MarketKey, match_markets
 from pricing import BookQuote
 from quoting import Config as StratConfig
-from quoting import cap_game_risk, quote_window
+from quoting import cap_game_risk, quiet_start, quote_window
 from sgo_adapter import parse_events
 from test_sgo_adapter import nfl_event
 
@@ -55,9 +55,21 @@ class WindowTests(unittest.TestCase):
         self.assertIn("unknown", quote_window(None, NOW, "corners")[0])
 
     def test_lineup_edge_on_player_props_only(self):
-        self.assertEqual(self.state(3, "nfl_attd"), ("", 0.01))
-        self.assertEqual(self.state(5, "nfl_attd"), ("", 0.0))
+        self.assertEqual(self.state(3, "mlb_hr"), ("", 0.01))
+        self.assertEqual(self.state(5, "mlb_hr"), ("", 0.0))
         self.assertEqual(self.state(3, "corners"), ("", 0.0))
+
+
+    def test_nfl_props_stay_out_around_the_inactives_list(self):
+        for h, want in ((11, ("", .01)), (101 / 60, ("", .01)), (1, ("", 0.0)), (.5, ("", 0.0))):
+            self.assertEqual(self.state(h, "nfl_attd"), want, h)
+        for h in (100 / 60, 1.5, 61 / 60):
+            self.assertIn("inactives", self.state(h, "nfl_attd")[0], h)
+            self.assertEqual(self.state(h, "corners")[0], "")
+        start = NOW + 3 * H
+        self.assertEqual(quiet_start(start, NOW, "nfl_attd"), start - 100 * 60)     # orders expire then
+        self.assertEqual(quiet_start(start, start - 50 * 60, "nfl_attd"), 0)
+        self.assertEqual(quiet_start(start, NOW, "corners"), 0)
 
 
 class AuditLimitTests(unittest.TestCase):
@@ -114,7 +126,7 @@ class AuditLimitTests(unittest.TestCase):
             kalshi[f"K{i}"] = MarketKey(mt, f"Player {'abcdefghijkl'[i]}", None, "2026-12-24",
                                         event_id=f"{series}-26DEC24HOUPHI")
             vendor[f"v{i}"] = MarketKey(mt, f"Player {'abcdefghijkl'[i]}", None, "2026-12-24",
-                                        event_id="E", start_ts=NOW + 6 * H)
+                                        event_id="E", start_ts=NOW + .9 * H)
             quotes[f"v{i}"] = {"fanduel": BookQuote("fanduel", -200, None, ts=NOW)}
         audit.run_audit_pass(match_markets(kalshi, vendor, overrides={}), kalshi, quotes,
                              StratConfig(), con, vendor_markets=vendor, ts=NOW,

@@ -53,10 +53,16 @@ QUOTE_SIDE = {"mlb_hr": "yes", "corners": "no",
 # Fair value from FanDuel instead of the sharp consensus:
 #   FD_TWO_SIDED types: FanDuel's own over/under at that line, vig removed
 #                       (corners; a line without both sides is not priced)
-#   others:             FanDuel's yes price / (1 + FD_ASSUMED_JUICE)
+#   others:             FanDuel's yes price / (1 + its juice): FD_JUICE, measured,
+#                       or FD_ASSUMED_JUICE where nothing has been measured yet
 FAIR_FROM_FANDUEL = {"nfl_first_td", "nfl_attd", "corners"}
 FD_TWO_SIDED = {"corners"}
 FD_ASSUMED_JUICE = 0.05
+# Anytime TD, measured on Dec 30, 2026 from FanDuel's closing prices and who really scored:
+# 13% on about 5,650 lines this season (90% range 8-18%), 9% on the 2,022 of them we could
+# match to Kalshi (2-16%). Too high a number makes us overpay on every line at once, so we
+# stay at the low end of what the data supports.
+FD_JUICE = {"nfl_attd": 0.08}
 # ...unless a sharp book (SHARP_BOOKS, weighted by pricing.DEFAULT_WEIGHTS: Pinnacle 50%,
 # Circa 30%, Bookmaker 20%) has a fresh two-sided price on the line: then fair value is
 # the sharp one, and FanDuel only sets what we must beat. Needs a plan with those books
@@ -124,8 +130,12 @@ QUOTE_PULL_MIN_BEFORE_START = 2      # pull ALL quotes this early: a cushion for
 # on lineup confirmation. Ask the friends which they do (see FRIEND-REVIEW.md).
 LINEUP_RISK_WINDOW_H = 4
 LINEUP_WINDOW_EXTRA_EDGE = 0.01      # +1c min_edge inside the risk window
-LINEUP_RISK_TYPES = {"mlb_hr", "nfl_rush_yds", "nfl_rec_yds", "nfl_first_td", "nfl_attd"}
-                                     # player props only; not whole-game corners
+LINEUP_RISK_TYPES = {"mlb_hr"}       # player props only; not whole-game corners
+# NFL teams name their inactive players 90 minutes before kickoff. Until then our player
+# props need the extra edge above; around it we have no orders at all; after it, the news
+# is out and the normal floor applies.
+INACTIVES_TYPES = {"nfl_rush_yds", "nfl_rec_yds", "nfl_first_td", "nfl_attd"}
+INACTIVES_QUIET_MIN = (100, 60)      # out from this many minutes before kickoff, back at this
 
 # ---- Demo order placing (order_manager.py, run_demo.py) ----
 ORDER_PREFIX = "kb-"             # client_order_id prefix; we never touch other orders
@@ -135,13 +145,21 @@ ORDER_RENEW_S = 120              # replace an order this close to its own expiry
 DEMO_LOOP_SECONDS = 60           # full pricing pass; the free odds plan can't take a 10s loop
 BOOK_SECONDS = 2                 # between passes: re-read Kalshi's books, stay first in line
 # Every order is at the top of Kalshi's book or not there at all (top_of_book.py). To be
-# first more often, run_demo.py bids down to this edge after fees instead of
-# quoting.Config.min_edge's 2c: on Ravens-Bengals (Dec 30, 2026) none of 21 lines left 2c
-# at the top, and 4-5 broke even. Below 0 the average fill loses money. --min-edge sets it.
-TOP_MIN_EDGE = 0.0
+# first, run_demo.py bids down to this edge after fees, less than quoting.Config.min_edge's
+# 2c. Why 1c: replaying this season's real touchdown trades from the last hour before
+# kickoff (91 games, Dec 30, 2026), sellers with 0-1c of edge ended up 0.1c behind Kalshi's
+# last price, and with 1c or more 0.1c or more ahead of it. --min-edge sets it.
+TOP_MIN_EDGE = 0.01
+# Bids that add up to less than this many contracts, or this share of our order, don't
+# count as competition: a 1-contract bid could otherwise walk us up to our limit.
+LEAD_MIN_CONTRACTS = 25
+LEAD_MIN_SHARE = 0.10
+# Stake grows with the edge after fees at the price we actually bid: full size from here,
+# a third of it at a third of this edge, nothing at break-even.
+FULL_SIZE_EDGE = 0.03
 LEAD_SLACK_CENTS = 1             # leading by this much more than needed isn't worth a reprice
 MAX_FAILED_PASSES = 3            # failed passes in a row before the bot stops
-MAX_DAILY_LOSS = 0.15            # stop if equity falls this far from the day's first reading
+MAX_DAILY_LOSS = 0.03            # stop if equity falls this far from the day's first reading
                                  # (US Eastern day; restarting the bot doesn't reset it)
 
 # ---- News protection (guard.py): what pauses a game ----
