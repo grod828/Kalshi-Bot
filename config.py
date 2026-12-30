@@ -54,6 +54,16 @@ QUOTE_SIDE = {"mlb_hr": "yes", "corners": "no",
 FAIR_FROM_FANDUEL = {"nfl_first_td", "nfl_attd", "corners"}
 FD_TWO_SIDED = {"corners"}
 FD_ASSUMED_JUICE = 0.05
+# ...unless a sharp book (SHARP_BOOKS, weighted by pricing.DEFAULT_WEIGHTS: Pinnacle 50%,
+# Circa 30%, Bookmaker 20%) has a fresh two-sided price on the line: then fair value is
+# the sharp one, and FanDuel only sets what we must beat. Needs a plan with those books
+# (Pinnacle and Circa: SportsGameOdds Pro, Dec 2026).
+SHARP_FIRST = True
+# How the vig comes off the sharp books' prices. "power" takes more off the longshot,
+# where books hide most of it; "multiplicative" splits it evenly. FanDuel's own price,
+# when it stands alone, still uses "multiplicative": power would flip which corners
+# lines we post (see README), so that's a decision to make on results.
+DEVIG = "power"
 # Quote rule overrides per market type (quoting.Config fields). The 2c min_edge
 # floor is NOT overridden anywhere: it applies to every market.
 #   improvement       cents the Kalshi counterparty must beat FanDuel by
@@ -97,7 +107,10 @@ SGO_MAX_GAMES = int(os.getenv("SGO_MAX_GAMES", "500"))
 SGO_BASE_URL = os.getenv("SGO_BASE_URL", "https://api.sportsgameodds.com/v2")
 SHARP_BOOKS = ["pinnacle", "circa", "bookmaker"]
 RETAIL_BOOKS = ["draftkings", "fanduel"]
-MAX_QUOTE_AGE_S = 120
+# Odds older than this are never quoted, and orders resting on them are pulled. The free
+# plan's odds are 6-12s old when fetched (measured Dec 30) and we fetch every 60s, so a
+# healthy feed peaks near 75s. On a faster plan with a 10s loop, set this to 15.
+MAX_QUOTE_AGE_S = int(os.getenv("MAX_QUOTE_AGE_S", "90"))
 
 # ---- Quoting window (PRE-GAME ONLY — no in-play quoting) ----
 QUOTE_OPEN_HOURS_BEFORE_START = 12   # start resting quotes this early
@@ -117,10 +130,26 @@ ORDER_TTL_S = 600                # every order expires by itself after this, or 
                                  # kickoff pull if sooner: covers a crash or lost connection
 ORDER_RENEW_S = 120              # replace an order this close to its own expiry
 DEMO_LOOP_SECONDS = 60           # full pricing pass; the free odds plan can't take a 10s loop
-BOOK_SECONDS = 5                 # between passes: re-read Kalshi's books, stay first in line
+BOOK_SECONDS = 2                 # between passes: re-read Kalshi's books, stay first in line
 LEAD_SLACK_CENTS = 1             # leading by this much more than needed isn't worth a reprice
 MAX_FAILED_PASSES = 3            # failed passes in a row before the bot stops
-MAX_DRAWDOWN = 0.15              # stop if equity falls this far from the run's start
+MAX_DAILY_LOSS = 0.15            # stop if equity falls this far from the day's first reading
+                                 # (US Eastern day; restarting the bot doesn't reset it)
+
+# ---- News protection (guard.py): what pauses a game ----
+# 3c in 5 minutes: over the last 12h before kickoff on 84 busy touchdown lines (Dec 26-28,
+# 2026) it went off on 3, all real moves (one ran 36c to 59c), and never on the other 81.
+# A 60s window missed one of the three.
+NEWS_JUMP_CENTS = 3              # Kalshi's price moves this much...
+NEWS_WINDOW_S = 300              # ...within this long
+NEWS_MIN_DEPTH = 20              # ignore bids until this many contracts add up: a tiny
+                                 # order can't move our idea of the price, or scare us off
+NEWS_MAX_GAP_CENTS = 10          # a wider bid-ask gap than this isn't a real price
+NEWS_ODDS_MOVE = 0.03            # the sportsbooks' fair price moves 3c between passes
+FILL_WINDOW_S = 60               # fills on this many lines, or for this share of the
+FILL_LINES = 3                   # game's cap, inside the window: someone knows something
+FILL_BURST_FRAC = 0.25
+NEWS_PAUSE_S = 60                # stay out at least this long, then wait for newer odds
 STOP_FILE = "STOP"               # create this file to pull everything and stop
 
 # ---- Refresh loop (run_phase1.py --loop) ----

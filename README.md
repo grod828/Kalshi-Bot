@@ -49,11 +49,12 @@ python run_phase1.py --live
 | NFL rushing/receiving yards | Pinnacle, Circa, BookMaker | yes | yes |
 | MLB player HR | Circa, Pinnacle | yes | yes |
 | NFL first TD | Circa only | yes | yes, one sharp book (no D/ST or "no TD" outcomes) |
-| Soccer total corners | **none** | yes | **no**: needs another sharp source |
+| NFL anytime TD | Pinnacle, Circa (both sides) | yes | yes |
+| Soccer total corners | **none**, in any league (rechecked Dec 30) | yes (Bundesliga: no FanDuel) | from FanDuel only |
 
 - Quote timestamps are SGO's `lastUpdatedAt`, which means "last confirmed" (live check:
-  130 of 130 available FanDuel prices had the same 9-second age), so the 120s staleness
-  filter is real.
+  130 of 130 available FanDuel prices had the same 9-second age), so the
+  staleness filter is real. On the free plan they refresh about every 30 seconds (Dec 30).
 - **Plan limits.** Books and leagues outside your plan are skipped automatically. The free
   plan (Dec 2026) has FanDuel and DraftKings only (no Pinnacle, Circa or BookMaker), and
   Champions League and MLS but **not** EPL, La Liga, Serie A, Bundesliga or Ligue 1. It
@@ -284,6 +285,7 @@ What it does: devigs Pinnacle/Circa/BookMaker (mock feed), builds weighted conse
 - `kalshi_client.py` — signed order client, demo site only
 - `order_manager.py` — keeps resting orders matching the prices we want; tracks fills
 - `run_demo.py` — the demo-site bot: loop, stop conditions, cancel-all
+- `guard.py` — news protection: what pauses a game, and the account-wide limits
 - `top_of_book.py` — moves each order to the front of the line, within its price range
 - `practice.py` — made-up FanDuel corners odds for exercising the order code
 - `kalshi_markets.py` — live Kalshi market discovery (public, read-only) → `MarketKey`s
@@ -333,7 +335,7 @@ order code and say nothing about profit. With real odds, every pass bills the od
 and places what's missing. An order already at the right price is left alone, and a
 smaller size is a decrease, so it keeps its place in line.
 
-**Staying first in line** (`top_of_book.py`): every 5 seconds between passes the bot
+**Staying first in line** (`top_of_book.py`): every 2 seconds between passes the bot
 re-reads the full order books and moves each order to 1¢ above the best competing bid.
 - The normal price (FanDuel + 3 points) is the least it bids; the most is whatever still
   keeps the 2¢ minimum edge after fees. So leading costs edge, down to 2¢.
@@ -342,7 +344,31 @@ re-reads the full order books and moves each order to 1¢ above the best competi
 - It removes its own orders from the book first, so it never outbids itself, and comes
   back down when rivals leave. A higher price buys fewer contracts, never more risk.
 
+**News protection** (`guard.py`), checked every 2 seconds. A game is pulled, all its orders
+in one request, when any of these happens:
+- Kalshi's price on one of our lines moves 3¢ within 5 minutes, or its real bids vanish.
+  Our own orders and bids under 20 contracts are ignored. Tested on the last 12 hours
+  before kickoff for 84 busy touchdown lines (Dec 26–28): 3 alarms, all real moves, none on
+  the other 81. One line ran from 36¢ to 59¢ about 80 minutes before kickoff.
+- The sportsbooks' fair price moves 3¢ between passes, or they take down half the game's lines.
+- 3 lines, or $500, fill in one game within 60 seconds.
+- Kalshi's own fill limit trips (an *order group*: Kalshi cancels the rest by itself when
+  too many contracts fill within 15 seconds; 3 on the demo site), or it pauses the market.
+
+The game comes back after 60 seconds, but only on odds confirmed after the alarm. Separately,
+orders resting on odds older than 90 seconds are pulled (`MAX_QUOTE_AGE_S`; set 15 on a paid
+plan with a 10-second loop), and a line isn't quoted if DraftKings' fair price is more than
+4¢ from FanDuel's.
+
+**Sharp books:** when the odds plan includes Pinnacle, Circa or BookMaker and one has a fresh
+two-sided price on a line, fair value is their weighted price (50/30/20) with the vig taken
+off by the power method, and FanDuel only sets the price to beat. Otherwise FanDuel stands
+alone with the vig split evenly. The power method on FanDuel's own price would move fair
+value by up to 2¢ (over -300/+230: 71.2% becomes 73.0%), which changes which corners lines
+post, so it's left for the results to decide.
+
 **Safety rules**
+- Everything held and resting, over all games, stays under 80% of the account (20% reserve).
 - Every order is `post_only`: Kalshi rejects it rather than let it fill at once. We also
   skip it ourselves if it would cross the demo book.
 - Every order expires by itself after 10 minutes, or at the kickoff pull if sooner. That
@@ -352,7 +378,8 @@ re-reads the full order books and moves each order to 1¢ above the best competi
 - If a new order gets no clear reply, that market waits until Kalshi shows what happened.
 - Only orders the bot placed are touched (`client_order_id` starts with `kb-`).
 - It cancels everything and stops on Ctrl-C, a file called `STOP`, 3 failed passes in a
-  row, or equity down 15% from the run's start. It also goes flat after any failed pass.
+  row, or equity down 15% on the day
+  (US Eastern; restarting the bot doesn't reset it). It also goes flat after any failed pass.
 
 **Limits:** demo prices and fills aren't like the real site's, and its corners books are
 empty, so expect few fills there; its NFL touchdown books are busy. In first TD scorer, resting orders are added up against the cap
@@ -360,5 +387,6 @@ even though only one can lose, so fewer rest than the pricing allows.
 
 ## Not built yet
 
-WebSocket feeds (prices and fills are polled once a pass), selling a position back, a
+WebSocket feeds (order books and fills are polled every 2 seconds), quoting both sides,
+in-play quoting, a paper-trading profit log, selling a position back, a
 faster loop than the odds plan allows, and any real-money trading.

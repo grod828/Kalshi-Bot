@@ -31,9 +31,10 @@ import config
 import kalshi_client
 from audit import open_db, run_audit_pass
 from book import depth_from_api
+from guard import Guard, cap_account
 from kalshi_markets import BASES, LiveKalshiMarkets, _get
 from mapping import match_markets
-from order_manager import OrderManager, Snapshot
+from order_manager import OrderManager, Snapshot, ticker_game
 from quoting import Config as StratConfig
 import top_of_book
 from vendor_adapter import get_vendor_adapter
@@ -43,18 +44,19 @@ class Stop(Exception):
     """A reason to pull everything and exit."""
 
 
-def plan(vendor, snap: Snapshot, con) -> list:
-    """One pricing pass on the DEMO site's markets -> the orders we want, before
-    top_of_book.py moves them to the front of the line."""
+def plan(vendor, snap: Snapshot, con) -> tuple[list, dict]:
+    """One pricing pass on the DEMO site's markets -> (the orders we want, before
+    top_of_book.py moves them to the front of the line; every line's odds, for guard.py)."""
     demo = LiveKalshiMarkets(env="demo", verbose=False)
     with ThreadPoolExecutor(2) as pool:              # two different sites: no need to queue
         k, v = pool.submit(demo.fetch), pool.submit(vendor.fetch)
         kalshi, (markets, quotes) = k.result(), v.result()
     desired: list = []
+    odds: dict = {}
     run_audit_pass(match_markets(kalshi, markets), kalshi, quotes, StratConfig(), con,
                    fees_by_ticker=demo.fees, vendor_markets=markets, books=demo.books,
-                   filled=snap.filled, risk_used=snap.risk, desired=desired)
-    return desired
+                   filled=snap.filled, risk_used=snap.risk, desired=desired, odds=odds)
+    return desired, odds
 
 
 def public_depths(tickers: list[str]) -> dict:
@@ -67,20 +69,37 @@ def public_depths(tickers: list[str]) -> dict:
     return out
 
 
-def step(om: OrderManager, base: list, filled_at_plan: dict, max_contracts: int | None):
-    """Read fills and order books, then put our orders where they should be now."""
+def step(om: OrderManager, guard: Guard, base: list, filled_at_plan: dict,
+         max_contracts: int | None = None):
+    """One quick check: read fills and order books, pull any game that looks like news
+    just broke, then put the rest where they should be now."""
     snap = om.sync()
     depths = om.client.depths([d.ticker for d in base]) if base else {}
-    want, places = top_of_book.target(base, filled_at_plan, snap, depths, max_contracts)
+    for game, why in om.pulled_by_kalshi.items():
+        guard.pause(game, why)
+    om.pulled_by_kalshi.clear()
+    guard.watch_fills(snap, ticker_game)
+    guard.watch_books(base, depths, snap)
+    if om.pull(set(guard.paused), snap):
+        snap = om.sync()                             # it may have filled on the way out
+        guard.watch_fills(snap, ticker_game)
+    ok, back = guard.allowed(base)
+    for game in back:
+        om.reset_group(game)
+    want, places = top_of_book.target(ok, filled_at_plan, snap, depths, max_contracts)
+    want = cap_account(want, sum(snap.risk.values()), om.account_cap)
     return snap, om.reconcile(want, snap, depths), places
 
 
 def trade(om: OrderManager, make_plan, passes: int | None, interval: float,
           sleep=time.sleep, stop_file: str = "", max_contracts: int | None = None) -> str:
-    """A pricing pass every `interval` seconds, and an order book check every
-    config.BOOK_SECONDS in between. Always ends by cancelling our orders."""
+    """A pricing pass every `interval` seconds, and a quick check (step) every
+    config.BOOK_SECONDS in between. Always ends by cancelling our orders.
+    make_plan(snap) -> (orders, odds), see plan()."""
     stop_file = stop_file or config.STOP_FILE
-    failed, n, start_equity, why = 0, 0, None, "finished"
+    cfg = StratConfig()
+    guard = Guard(om.budget, om.clock, om._event)
+    failed, n, start_equity, why, base = 0, 0, 0.0, "finished", []
     try:
         while passes is None or n < passes:
             n += 1
@@ -88,26 +107,31 @@ def trade(om: OrderManager, make_plan, passes: int | None, interval: float,
                 raise Stop(f"found {stop_file} file")
             try:
                 equity = om.client.equity()
-                start_equity = start_equity or equity
-                if equity < start_equity * (1 - config.MAX_DRAWDOWN):
-                    raise Stop(f"equity fell from ${start_equity:,.2f} to ${equity:,.2f}")
+                start_equity = max(om.day_start(equity), start_equity or equity)
+                if equity < start_equity * (1 - config.MAX_DAILY_LOSS):
+                    raise Stop(f"equity fell from ${start_equity:,.2f} to ${equity:,.2f} today; "
+                               f"the daily limit is {config.MAX_DAILY_LOSS:.0%}")
+                om.account_cap = min(cfg.bankroll, equity) * (1 - cfg.reserve_frac)
                 snap = om.sync()
                 filled_at_plan = snap.filled
-                base = make_plan(snap)
-                snap, did, places = step(om, base, filled_at_plan, max_contracts)
+                last, (base, odds) = base, make_plan(snap)
+                guard.watch_odds(odds, last)
+                snap, did, places = step(om, guard, base, filled_at_plan, max_contracts)
                 om.log(f"pass {n}: equity ${equity:,.2f}, " + ", ".join(f"{v} {k}" for k, v in did.items()))
                 if base:
-                    om.log("        " + ", ".join(f"{v} {k}" for k, v in places.items()) + " in line")
+                    om.log("        " + ", ".join(f"{v} {k}" for k, v in places.items()) + " in line"
+                           + (f"; {len(guard.paused)} games paused" if guard.paused else ""))
                 if snap.filled:
                     om.log(f"        holding {sum(snap.filled.values()):g} contracts on {len(snap.filled)} "
-                           f"lines; most at risk in one game ${max(snap.risk.values(), default=0):,.2f}")
+                           f"lines; most at risk in one game ${max(snap.risk.values(), default=0):,.2f}, "
+                           f"${sum(snap.risk.values()):,.2f} in all (limit ${om.account_cap:,.2f})")
                 if passes is None or n < passes:
                     for second in range(1, max(1, int(interval)) + 1):
                         if os.path.exists(stop_file):            # notice STOP within a second
                             break
                         sleep(1)
                         if base and second % config.BOOK_SECONDS == 0 and second < interval:
-                            step(om, base, filled_at_plan, max_contracts)
+                            step(om, guard, base, filled_at_plan, max_contracts)
                 failed = 0
             except Stop:
                 raise
@@ -125,6 +149,7 @@ def trade(om: OrderManager, make_plan, passes: int | None, interval: float,
     finally:
         om.log(f"stopping: {why}. Cancelling our orders...")
         left = om.cancel_all(sleep=sleep)
+        om.drop_groups()
         om.log("all our orders are gone" if not left else
                f"WARNING: {left} may still be resting. They expire within "
                f"{config.ORDER_TTL_S // 60} minutes; check https://demo.kalshi.co")
@@ -161,7 +186,7 @@ def main() -> None:
 
     if a.dry:
         try:
-            base = plan(vendor, Snapshot(), con)
+            base, _ = plan(vendor, Snapshot(), con)
             depths = public_depths([d.ticker for d in base])
         except OSError as e:                         # includes HTTP errors and no internet
             raise SystemExit(f"Couldn't read prices ({e}). Wait a minute and run it again.")

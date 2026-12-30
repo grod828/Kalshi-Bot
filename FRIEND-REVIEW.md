@@ -19,7 +19,7 @@ min_edge on player props in the lineup-risk window (last 4h).
 
 | File | What it does | Key decisions to critique |
 |---|---|---|
-| `pricing.py` | Devig (mult + power), consensus, isotonic ladder smoothing | Book weights 50/30/20; 120s staleness; multiplicative default |
+| `pricing.py` | Devig (mult + power), consensus, isotonic ladder smoothing | Book weights 50/30/20; 90s staleness; power for sharps, multiplicative for FanDuel alone |
 | `quoting.py` | Quote band + sizing + outlier guards | min_edge 2¢, improvement 1¢, quote at bottom of band, 1%/game; refuse if edge > 8¢ or sharps disagree by > 4¢ |
 | `mapping.py` + `team_aliases.py` | Kalshi↔vendor ticker matching | 0.82 fuzzy threshold; unmatched or ambiguous (doubleheaders) = never trade; Kalshi dates games in US Eastern |
 | `audit.py` + `run_phase1.py` | Coverage + band-frequency study, SQLite | 30% quotable gate; ≥20 events/day gate |
@@ -37,7 +37,7 @@ min_edge on player props in the lineup-risk window (last 4h).
 2. Do you get Circa and BookMaker from the same feed, or approximate with fewer books?
    SGO has **no sharp book on soccer corners** and only Circa on first TD scorer.
    Where do you get sharp corners prices?
-3. What staleness cutoff do you run? Is 120s naive for props?
+3. What staleness cutoff do you run? Is 90s naive for props?
 
 **Pricing / quoting**
 4. Multiplicative vs power devig on HR props (15–35% range) — does it matter in practice?
@@ -98,6 +98,8 @@ min_edge on player props in the lineup-risk window (last 4h).
     sharp fair moving N¢, a news/injury feed, or both? What's your news-to-cancel
     latency? (We think this matters more than what to do with filled inventory:
     the loss happens when stale quotes get hit, not when you decide to sell.)
+    Ours: Kalshi's price moving 3¢ in 5 minutes, the books' fair moving 3¢, or 3 lines
+    filled in a minute pulls the whole game within about 2 seconds, for at least 60.
 15. Kalshi HR markets settle a scratched / non-starting / no-plate-appearance
     player at **"the fair market price"** (per the market's secondary rules), not
     void like most sportsbooks. How is that price set in practice, and has it
@@ -111,7 +113,7 @@ min_edge on player props in the lineup-risk window (last 4h).
     (Pre-game-only means capital locks up from fill until settlement — did
     settlement lag ever constrain your deployable bankroll?)
 18. What's your kill-switch list? Ours: any failed pass pulls every order; 3 in a row,
-    a 15% drawdown or a STOP file ends the run; orders expire at the kickoff pull.
+    a 15% loss on the day or a STOP file ends the run; orders expire at the kickoff pull.
 19. Outliers: we **refuse to quote when edge > 8¢ or the sharps disagree by > 4¢**,
     on the theory that a huge edge usually means our fair is wrong (stale book,
     bad mapping, unseen news), and because size = budget ÷ price, a cheap outlier

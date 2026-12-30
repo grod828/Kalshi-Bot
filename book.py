@@ -53,6 +53,24 @@ class Depth:
                 return cents
         return None
 
+    def solid_bid(self, side: str, mine: dict, min_size: float) -> float | None:
+        """Price at which others' bids add up to min_size contracts, best first."""
+        total = 0.0
+        for cents, size in sorted(self.no if side == "no" else self.yes, reverse=True):
+            total += max(0.0, size - mine.get(cents, 0))
+            if total >= min_size:
+                return cents
+        return None
+
+    def mid(self, side: str, mine: dict, min_size: float, max_gap: float) -> float | None:
+        """Middle of the market in `side` cents, from others' bids alone (`mine` is ours
+        on `side`). None if a side is missing or they're too far apart to mean much."""
+        bid = self.solid_bid(side, mine, min_size)
+        other = self.solid_bid("yes" if side == "no" else "no", {}, min_size)
+        if bid is None or other is None or 100 - other - bid > max_gap:
+            return None
+        return (bid + 100 - other) / 2
+
     def side(self, side: str) -> Top:
         """Best bid and ask, ours included. A bid on one side IS an ask on the other."""
         other = self.best_bid("yes" if side == "no" else "no")

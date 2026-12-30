@@ -28,7 +28,7 @@ class Config:
     # bad mapping, news we haven't seen) than free money — and since size is
     # budget / price, a cheap outlier would otherwise get MORE contracts.
     max_edge: float = 0.08            # refuse to quote above 8c edge vs fair
-    max_sharp_spread: float = 0.04    # refuse if sharps disagree by > 4c
+    max_sharp_spread: float = 0.04    # refuse if books disagree by > 4c
     # Fees: min_edge is enforced NET of Kalshi's fee. Resting quotes are maker
     # orders; `fees` is the fallback when a market's real schedule is unknown.
     fee_role: str = "maker"
@@ -92,7 +92,7 @@ def compute_quote(
     contracts=0 and a NO QUOTE reason when it declines."""
     if sharp_spread is not None and sharp_spread > cfg.max_sharp_spread:
         return Quote(side, 0, 0, 0.0,
-                     f"NO QUOTE: sharps disagree by {sharp_spread*100:.1f}c "
+                     f"NO QUOTE: books disagree by {sharp_spread*100:.1f}c "
                      f"(max {cfg.max_sharp_spread*100:.0f}c) — fair not trustworthy")
     if side == "yes":
         retail = retail_best_no_price(dk_fd)
@@ -163,6 +163,7 @@ class Desired:
     max_price_cents: int = 0            # top_of_book.py may bid up to here (0: don't)
     fees: FeeSchedule | None = None     # to reprice; None: keep the fee inside `loss`
     note: str = ""       # why this price, for the log
+    odds_ts: float = 0.0 # when the odds behind it were last confirmed; 0: unknown, too old
 
     def loss_at(self, cents: int) -> float:
         if cents == self.price_cents:
