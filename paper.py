@@ -51,6 +51,13 @@ CREATE TABLE IF NOT EXISTS fills (
 """
 
 
+BOOK_AGE_S = 15                  # a line we only hold, with no order on it: how old its price may get
+
+
+def trade_time(t: dict) -> float:
+    return dt.datetime.fromisoformat(t["created_time"].replace("Z", "+00:00")).timestamp()
+
+
 def maker_fee(schedule, price: float, n: float) -> float:
     """Dollars for one resting fill, rounded up to Kalshi's $0.0001."""
     return math.ceil(round(schedule.per_contract(price, "maker") * n * 1e4, 6)) / 1e4
@@ -98,9 +105,11 @@ class PaperExchange:
         self.ledger, self.bankroll, self.odds_name = ledger, bankroll, odds
         self.clock, self.get = clock, get
         self.stream = None                           # stream.BookStream, if there is one
+        self.recorder = None                         # recorder.Recorder, if we keep raw prices
         self.orders: dict[str, dict] = {}
         self.groups: dict[str, dict] = {}
         self.depths: dict[str, Depth] = {}           # the real books, without us
+        self.looked: dict[str, float] = {}           # ticker -> when we last read its book
         self.volume: dict[str, float] = {}             # ticker -> traded so far, to spot new trades
         self.again: set[str] = set()                 # look at these once more next time
         self.through: dict[str, float] = {}          # ticker -> all trades up to here are in
@@ -130,14 +139,21 @@ class PaperExchange:
 
     def refresh(self, tickers: list[str]) -> None:
         open_fills = self.ledger.rows(f"payout IS NULL AND pull_ts >= {self.clock()}")
-        watch = sorted(set(tickers) | {r["ticker"] for r in open_fills})
+        now, asked = self.clock(), set(tickers)
+        due = sorted({r["ticker"] for r in open_fills} - asked, key=lambda t: self.looked.get(t, 0))
+        due = [t for t in due if now - self.looked.get(t, 0) >= BOOK_AGE_S]
+        # they fill up a request we make anyway, or take one more if it's full
+        watch = sorted(asked | set(due[:-len(asked) % 100 or 100] if asked else due))
+        self.looked.update(dict.fromkeys(watch, now))
         live = self.stream.books(watch) if self.stream and watch else None
         for t, b in (live or {}).items():
             self.depths[t] = depth_from_api(b)
         for i in range(0, 0 if live else len(watch), 100):
             for b in self._public("/markets/orderbooks", tickers=watch[i:i + 100])["orderbooks"]:
                 self.depths[b["ticker"]] = depth_from_api(b["orderbook_fp"])
-        now = self.clock()
+        if self.recorder:
+            self.recorder.depths({t: self.depths[t] for t in watch if t in self.depths})
+        now, watch = self.clock(), set(watch)
         for o in self.orders.values():
             if o["status"] == "resting" and o["ticker"] in watch:
                 o["line"].append((now, self._level(o)))
@@ -172,6 +188,8 @@ class PaperExchange:
                 except urllib.error.URLError:
                     reads = TRADE_READS              # asking too fast: leave the rest for later
                     continue
+                if self.recorder:
+                    self.recorder.trades(t, trades)
                 self._replay(t, trades, now - TRADE_LAG_S)
                 self.volume[t] = float(m["volume_fp"])
                 (self.again.add if moved else self.again.discard)(t)         # its trade list can lag
@@ -217,7 +235,7 @@ class PaperExchange:
         the line shrink before the trade that shrank it would count that trade twice."""
         events = []
         for t in trades:
-            at = dt.datetime.fromisoformat(t["created_time"].replace("Z", "+00:00")).timestamp()
+            at = trade_time(t)
             if at <= upto and t["trade_id"] not in self.seen and not t.get("is_block_trade"):
                 self.seen.append(t["trade_id"])
                 events.append((at, 1, t, None))

@@ -134,7 +134,7 @@ def parse_events(events: list[dict], fetched_at: float | None = None,
                  books: set[str] | None = None) -> tuple[dict, dict]:
     """SGO event objects -> (markets, quotes). Pure: no network."""
     fetched_at = fetched_at if fetched_at is not None else time.time()
-    books = books or set(config.SHARP_BOOKS) | set(config.RETAIL_BOOKS)
+    books = books or set(config.SHARP_BOOKS + config.RETAIL_BOOKS + config.RECORD_BOOKS)
     markets: dict[str, MarketKey] = {}
     sides: dict[str, dict[str, dict[str, int]]] = {}   # vid -> book -> {yes/no: odds}
     seen: dict[tuple[str, str], float] = {}            # (vid, book) -> oldest confirmation
@@ -224,7 +224,8 @@ class SportsGameOddsAdapter:
     def events(self, league: str, odd_ids: list[str]) -> list[dict]:
         if league in _PLAN["leagues"]:
             return []
-        wanted = sorted({SGO_BOOK.get(b, b) for b in config.SHARP_BOOKS + config.RETAIL_BOOKS}
+        wanted = sorted({SGO_BOOK.get(b, b) for b in config.SHARP_BOOKS + config.RETAIL_BOOKS
+                         + config.RECORD_BOOKS}
                         - _PLAN["books"])
         params = {"leagueID": league, "oddsAvailable": "true", "started": "false",
                   "oddID": ",".join(odd_ids), "includeOpposingOdds": "true",

@@ -146,6 +146,7 @@ SGO_MAX_GAMES = int(os.getenv("SGO_MAX_GAMES", "500"))
 SGO_BASE_URL = os.getenv("SGO_BASE_URL", "https://api.sportsgameodds.com/v2")
 SHARP_BOOKS = ["pinnacle", "circa", "bookmaker"]
 RETAIL_BOOKS = ["draftkings", "fanduel"]
+RECORD_BOOKS = ["betmgm", "caesars", "espnbet", "bovada"]        # saved for study, not used to price
 # Odds older than this are never quoted, and orders resting on them are pulled. The free
 # plan's odds are 6-12s old when fetched (measured Dec 30) and we fetch every 60s, so a
 # healthy feed peaks near 75s. On a faster plan with a 10s loop, set this to 15.
@@ -248,6 +249,14 @@ FILL_LINES_SHARE = 0.40          # ...or this share of the lines we have up, if 
 FILL_BURST_FRAC = 0.40           # tested together with FILL_LINES = 8
 NEWS_PAUSE_S = 60                # stay out at least this long, then wait for newer odds
 STOP_FILE = "STOP"               # create this file to pull everything and stop
+
+# ---- Phone alert if the bot stops (alerts.py; set up with: python alerts.py) ----
+ALERT_CHANNEL = os.getenv("ALERT_CHANNEL", "")          # empty: use the file setup makes
+ALERT_FILE = "alert_channel.txt"
+ALERT_SERVER = os.getenv("ALERT_SERVER", "https://ntfy.sh")
+
+# ---- Raw prices kept for later study (recorder.py), paper runs only ----
+RECORD_FILE = os.getenv("RECORD_FILE", "market_data.sqlite")    # "off": keep nothing
 
 # ---- Refresh loop (run_phase1.py --loop) ----
 # A pass STARTS every LOOP_SECONDS (fixed schedule, not sleep-after-pass).
