@@ -219,6 +219,7 @@ def run_audit_pass(
     ladder_cache: dict = {}
     field_cache: dict = {}
     odds_ts: dict[str, float] = {}
+    need: dict[str, float] = {}      # ticker -> least edge, for lines priced on the blend
     # Field markets: only one outcome's NO can lose, so each outcome may use a
     # share of the whole event budget (see config.FIELD_OUTCOME_BUDGET_FRAC).
     field_budget = strat.event_budget * config.FIELD_OUTCOME_BUDGET_FRAC
@@ -305,7 +306,16 @@ def run_audit_pass(
                 st["skipped"][closed] = st["skipped"].get(closed, 0) + 1
                 continue
             extra += lineup_extra
-        extra += vol.extra_edge
+        weight = config.KALSHI_WEIGHT.get(mtype, 0.0) if strat.blend else 0.0
+        if weight:
+            # Let through anything the blend could still make worth it; top_of_book.py has
+            # Kalshi's live middle price and decides. That price is also a better guide to a
+            # restless market than the ATR/Bollinger amount, so only the pull above applies.
+            need[m.kalshi_ticker] = config.BLEND_MIN_EDGE + extra
+            line_cfg = dataclasses.replace(line_cfg, min_edge=-weight * config.BLEND_MAX_GAP)
+            extra = 0.0
+        else:
+            extra += vol.extra_edge
         if extra:
             line_cfg = dataclasses.replace(line_cfg, min_edge=line_cfg.min_edge + extra)
         q = compute_quote(fair, retail, config.QUOTE_SIDE.get(mtype, side), budget, line_cfg,
@@ -337,6 +347,9 @@ def run_audit_pass(
                     max_price_cents=q.max_cents,
                     until=quiet_start(start, ts, mtype),
                     fair=fair if q.side == "yes" else 1 - fair,
+                    size=q.contracts,
+                    weight=config.KALSHI_WEIGHT.get(mtype, 0.0) if strat.blend else 0.0,
+                    min_edge=need.get(m.kalshi_ticker, 0.0),
                     fees=fees_by_ticker.get(m.kalshi_ticker) or strat.fees,
                     odds_ts=odds_ts[m.kalshi_ticker]))
 

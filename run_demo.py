@@ -9,7 +9,7 @@
                                           add --nfl for touchdowns
   python run_demo.py --report             what paper trading has made so far
 
-  --min-edge C      least edge after fees, in cents, for being first in line (default 1)
+  --min-edge C      least edge after fees, in cents (default 0.25 on anytime touchdowns, 1 elsewhere)
   --passes N        stop after N passes        --interval S    seconds between passes
   --open-hours H    quote games up to H hours away (default 12); the kickoff pull
                     can't be changed           --max N         most contracts per line,
@@ -58,7 +58,7 @@ class Stop(Exception):
 
 
 def strategy() -> StratConfig:
-    return StratConfig(min_edge=config.TOP_MIN_EDGE)
+    return StratConfig(min_edge=config.TOP_MIN_EDGE, blend=True)
 
 
 def in_line(places: dict) -> str:
@@ -136,7 +136,7 @@ def step(om: OrderManager, guard: Guard, base: list, filled_at_plan: dict,
     ok, back = guard.allowed(base)
     for game in back:
         om.reset_group(game)
-    want, places = top_of_book.target(ok, filled_at_plan, snap, depths, max_contracts)
+    want, places = top_of_book.target(ok, filled_at_plan, snap, depths, max_contracts, om.budget)
     want = cap_account(want, sum(snap.risk.values()), om.account_cap)
     return snap, om.reconcile(want, snap, depths), places
 
@@ -212,11 +212,20 @@ def terminate(*_):
     raise KeyboardInterrupt
 
 
+def rules(a) -> str:
+    """What paper results are filed under, so different pricing rules never mix."""
+    if a.practice:
+        return "practice"
+    if a.nfl:
+        return f"{config.VENDOR}, NFL, half Kalshi half FanDuel, {config.BLEND_MIN_EDGE * 100:g}c floor"
+    return f"{config.VENDOR}, corners, {config.TOP_MIN_EDGE * 100:g}c floor, sized by edge"
+
+
 def run_paper(vendor, con, a) -> None:
     """The same loop on Kalshi's real market data, filling from its real trades."""
     lock = only_copy("paper " + os.getcwd())         # noqa: F841  held until we exit
     ledger, cfg = paper.Ledger(), StratConfig()
-    ex = paper.PaperExchange(ledger, cfg.bankroll, ("practice" if a.practice else config.VENDOR) + f", {a.min_edge:g}c floor, sized by edge")
+    ex = paper.PaperExchange(ledger, cfg.bankroll, rules(a))
     om = OrderManager(kalshi_client.DemoClient("paper", "", transport=ex), "paper_orders.sqlite",
                       budget=cfg.event_budget)
 
@@ -250,10 +259,12 @@ def main() -> None:
     ap.add_argument("--interval", type=float, default=config.DEMO_LOOP_SECONDS)
     ap.add_argument("--open-hours", type=float)
     ap.add_argument("--max", type=int, help="most contracts per line, filled ones included")
-    ap.add_argument("--min-edge", type=float, default=config.TOP_MIN_EDGE * 100, metavar="CENTS",
-                    help="least edge after fees to be first (default %(default)g)")
+    ap.add_argument("--min-edge", type=float, metavar="CENTS",
+                    help=f"least edge after fees (default {config.BLEND_MIN_EDGE * 100:g} on anytime "
+                         f"touchdowns, {config.TOP_MIN_EDGE * 100:g} elsewhere)")
     a = ap.parse_args()
-    config.TOP_MIN_EDGE = a.min_edge / 100
+    if a.min_edge is not None:
+        config.TOP_MIN_EDGE = config.BLEND_MIN_EDGE = a.min_edge / 100
     if a.dry and a.paper:
         ap.error("--dry shows the plan once, --paper keeps trading: choose one")
     if a.report:
@@ -275,6 +286,7 @@ def main() -> None:
         if a.nfl:
             config.KALSHI_SERIES = practice.NFL_SERIES
             config.FD_JUICE = {"nfl_attd": practice.NFL_JUICE}
+            config.KALSHI_WEIGHT = {}                # made-up odds: nothing to mix
         print("PRACTICE ODDS: made up from Kalshi's own prices. Results say nothing about profit.")
     elif config.VENDOR == "mock":
         raise SystemExit("Choose odds: --practice, or set ODDS_VENDOR=sportsgameodds")
@@ -288,7 +300,8 @@ def main() -> None:
             depths = public_depths([d.ticker for d in base])
         except OSError as e:                         # includes HTTP errors and no internet
             raise SystemExit(f"Couldn't read prices ({e}). Wait a minute and run it again.")
-        want, places = top_of_book.target(base, {}, Snapshot(), depths, a.max)
+        want, places = top_of_book.target(base, {}, Snapshot(), depths, a.max,
+                                          StratConfig().event_budget)
         normal = {d.ticker: d for d in base}
         for d in sorted(want, key=lambda d: d.ticker):
             top, was = depths[d.ticker].side(d.side), normal[d.ticker]

@@ -347,11 +347,21 @@ smaller size is a decrease, so it keeps its place in line.
 re-reads the full order books and moves each order to 1¢ above the best competing bid.
 - **Every order is at the top or not there at all.** If being first would cost too much,
   the line is left out; nothing ever waits behind someone else.
-- The least it bids is the normal price (FanDuel + 3 points). The most still keeps 1¢ of
-  edge after fees (`TOP_MIN_EDGE`, or `--min-edge`). The research tools still use 2¢.
+- **Anytime touchdowns: fair value is half Kalshi's middle price, half FanDuel's** (juice
+  removed), refreshed every 2 seconds, and it bids up to 0.25¢ under that after fees. No
+  order if the two are more than 3¢ apart. If Kalshi has no clear middle, FanDuel alone
+  with 1¢ of edge.
+- Other markets: FanDuel alone, 1¢ of edge after fees. `--min-edge` changes both; the
+  research tools still use 2¢. No order bids below the normal price (FanDuel, + 3 points
+  on corners).
+- It goes 1¢ ahead only if that still leaves the edge above; otherwise it ties for first.
 - Bids that add up to under 25 contracts, or a tenth of our order, don't count as
   competition. Before, a rival with one contract could walk us from 40¢ to 48¢.
-- **Stake follows edge** at the price it actually bids: full size at 3¢, a third at 1¢.
+- **Stake follows edge** at the price it actually bids. Touchdowns: full size at 1¢, never
+  under half. Other markets: full size at 3¢, a third at 1¢. The $2,000 a game is split only
+  among the lines it posts.
+- **It keeps its place in line.** An order already at the top stays through a 0.25¢ dip in
+  edge, because a new order starts at the back.
 - It ties the best bid when buyers and sellers are only 1¢ apart: 1¢ more would trade at once.
 - It removes its own orders from the book first, so it never outbids itself, and comes
   back down when rivals leave. A higher price buys fewer contracts, never more risk.
@@ -367,7 +377,7 @@ in one request, when any of these happens:
   before kickoff for 84 busy touchdown lines (Dec 26–28): 3 alarms, all real moves, none on
   the other 81. One line ran from 36¢ to 59¢ about 80 minutes before kickoff.
 - The sportsbooks' fair price moves 3¢ between passes, or they take down half the game's lines.
-- 3 lines, or $500, fill in one game within 60 seconds.
+- 8 lines, or $500, fill in one game within 60 seconds.
 - Kalshi's own fill limit trips (an *order group*: Kalshi cancels the rest by itself when
   too many contracts fill within 15 seconds; 3 on the demo site), or it pauses the market.
 
@@ -425,11 +435,18 @@ last fair value before the pull, and the final result once Kalshi settles it.
 **Ready for real money?** The report answers this itself: yes only when fills beat Kalshi's
 last price before kickoff, after fees, by more than luck, over at least 30 games.
 
-**What history says** (Dec 30, 2026). Real Kalshi touchdown trades from 91 games in November
-and December, last hour before kickoff, with these rules (1¢ floor, stake by edge):
-sellers finished 0.2¢ a contract ahead of the last price, about $5 a game. By final results
-they lost 2.2¢ a contract, anywhere from -5.0¢ to +0.6¢. **So no edge is proven.** It also
-flatters us: it uses FanDuel's closing price, which we wouldn't have known an hour before.
+**What history says** (Dec 30, 2026): 205,000 real Kalshi touchdown trades from 91 games in
+November and December.
+- Kalshi's middle price just before kickoff predicted who scored as well as FanDuel's closing
+  price. So the money is in being paid the gap between buyers and sellers.
+- Sellers at the top of the book in the last hour kept about 0.4¢ a contract against the last
+  middle price. The gap itself paid them about 0.45¢, so better-informed buyers cost little.
+- Half and half, 0.25¢: about 2,200 contracts and $9 a game. FanDuel alone, 1¢: 1,400 and
+  $7.50. The rule was picked on games before Dec 13; after it the two made about the same
+  money, and the new one bought about 43% more contracts.
+- By final results, both are lost in luck: -$17 a game, give or take $64.
+- It assumes we get 15% of the trades when tied, and it uses FanDuel's closing price, which we
+  wouldn't quite have had.
 
 **Reading the report:** the edge lines settle down long before the profit does. A positive
 edge that turns negative within minutes means people fill us just before the price moves.

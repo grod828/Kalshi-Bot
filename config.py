@@ -150,6 +150,16 @@ BOOK_SECONDS = 2                 # between passes: re-read Kalshi's books, stay 
 # kickoff (91 games, Dec 30, 2026), sellers with 0-1c of edge ended up 0.1c behind Kalshi's
 # last price, and with 1c or more 0.1c or more ahead of it. --min-edge sets it.
 TOP_MIN_EDGE = 0.01
+# Anytime TD: fair value is this share of Kalshi's own middle price, the rest FanDuel's.
+# Over 91 games (Nov-Dec 2026) both predicted who scored equally well, so the money is in
+# being paid the gap between buyers and sellers, not in disagreeing with Kalshi. Picked on
+# games before Dec 13 and checked on those after. Markets not listed: FanDuel only.
+KALSHI_WEIGHT = {"nfl_attd": 0.5}
+BLEND_MIN_EDGE = 0.0025          # least edge after fees against that blend (--min-edge)
+BLEND_MAX_GAP = 0.03             # no order if Kalshi and FanDuel are further apart than this
+BLEND_FULL_EDGE = 0.01           # full stake from here; never under half, so small moves in
+                                 # the middle don't make us resize and lose our place
+BLEND_HOLD_SLACK = 0.0025        # an order already in line may stay with this much less edge
 # Bids that add up to less than this many contracts, or this share of our order, don't
 # count as competition: a 1-contract bid could otherwise walk us up to our limit.
 LEAD_MIN_CONTRACTS = 25
@@ -173,7 +183,9 @@ NEWS_MIN_DEPTH = 20              # ignore bids until this many contracts add up:
 NEWS_MAX_GAP_CENTS = 10          # a wider bid-ask gap than this isn't a real price
 NEWS_ODDS_MOVE = 0.03            # the sportsbooks' fair price moves 3c between passes
 FILL_WINDOW_S = 60               # fills on this many lines, or for this share of the
-FILL_LINES = 3                   # game's cap, inside the window: someone knows something
+FILL_LINES = 8                   # game's cap, inside the window: someone knows something.
+                                 # At 3 lines, 91 replayed games were paused 34% of the last
+                                 # hour, and the fills that followed were no worse than others
 FILL_BURST_FRAC = 0.25
 NEWS_PAUSE_S = 60                # stay out at least this long, then wait for newer odds
 STOP_FILE = "STOP"               # create this file to pull everything and stop
