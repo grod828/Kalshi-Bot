@@ -94,7 +94,8 @@ class ParseTests(unittest.TestCase):
         self.assertEqual((q["bookmaker"].yes_american, q["bookmaker"].no_american), (-112, -108))
         self.assertEqual(q["pinnacle"].ts, 123.0)
         self.assertNotIn("fanduel", q)          # available: false
-        self.assertNotIn("betmgm", q)           # not a book we use
+        self.assertIn("betmgm", q)              # saved for study (config.RECORD_BOOKS)
+        self.assertNotIn("hardrock", q)         # not a book we use
 
     def test_retail_alt_lines_are_yes_only_milestones(self):
         (vid, _), = self.by("nfl_rush_yds", 39.5).items()
@@ -186,7 +187,7 @@ class PlanLimitTests(unittest.TestCase):
     def test_books_outside_the_plan_are_dropped_and_remembered(self):
         with self.server(no_books=("bookmakereu", "circa", "pinnacle")):
             self.assertEqual(len(self.get()), 1)
-            self.assertIn("bookmakerID=draftkings%2Cfanduel&", self.urls[-1])
+            self.assertIn("bookmakerID=betmgm%2Cbovada%2Ccaesars%2Cdraftkings%2Cespnbet%2Cfanduel&", self.urls[-1])
             n = len(self.urls)
             self.get()
         self.assertEqual(len(self.urls), n + 1)         # no repeat of the failed tries
@@ -197,7 +198,8 @@ class PlanLimitTests(unittest.TestCase):
         self.assertEqual(len(self.urls), 1)
 
     def test_no_usable_book_is_an_error(self):
-        with self.server(no_books=("bookmakereu", "circa", "pinnacle", "draftkings", "fanduel")):
+        with self.server(no_books=("bookmakereu", "circa", "pinnacle", "draftkings", "fanduel",
+                                   "betmgm", "bovada", "caesars", "espnbet")):
             with self.assertRaises(urllib.error.HTTPError):
                 self.get()
 

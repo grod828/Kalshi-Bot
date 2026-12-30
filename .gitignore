@@ -4,3 +4,6 @@ __pycache__/
 sgo_openapi.json
 *.key
 STOP
+alert_channel.txt
+*.sqlite-wal
+*.sqlite-shm

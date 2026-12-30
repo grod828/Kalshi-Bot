@@ -27,6 +27,7 @@ import unicodedata
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 from difflib import SequenceMatcher
+from functools import lru_cache
 
 import config
 from team_aliases import TEAM_ALIASES
@@ -67,6 +68,7 @@ NO_TD = re.compile(r"^\s*no\s+(td|touchdown)(\s+scorer)?\s*$", re.I)
 DST = re.compile(r"\b(d\s*/\s*st|dst|defen[cs]e(\s*/\s*special teams)?|special teams)\b", re.I)
 
 
+@lru_cache(maxsize=50_000)          # a Sunday asks for the same few hundred names 200,000 times
 def norm_entity(s: str) -> str:
     """Matchups are normalized per team and sorted, so 'Man City vs Fulham',
     'Fulham @ Manchester City FC' and 'Manchester City v Fulham' all agree.
@@ -177,7 +179,11 @@ def match_markets(
     ladder_types = config.LADDER_TYPES if ladder_types is None else ladder_types
     vendor_by_key: dict[str, list[str]] = defaultdict(list)
     vendor_by_group: dict[str, list[str]] = defaultdict(list)
+    names: dict[tuple, dict[str, str]] = defaultdict(dict)      # (type, date[, line]) -> name -> first vid
+    scored: dict[tuple, tuple[str, float]] = {}                 # a player's other rungs: same answer
     for vid, mk in vendor.items():
+        where = (mk.market_type, mk.game_date) + (() if mk.market_type in ladder_types else (mk.line,))
+        names[where].setdefault(norm_entity(mk.entity), vid)
         vendor_by_key[mk.key()].append(vid)
         if mk.market_type in ladder_types:
             vendor_by_group[ladder_group(mk)].append(vid)
@@ -213,15 +219,15 @@ def match_markets(
             continue
         # fuzzy: same type/date (and line, except ladders), best entity similarity
         kent = norm_entity(kmk.entity)
-        best_vid, best = "", 0.0
-        for vid, vmk in vendor.items():
-            if (vmk.market_type, vmk.game_date) != (kmk.market_type, kmk.game_date):
-                continue
-            if not ladder and vmk.line != kmk.line:
-                continue
-            r = SequenceMatcher(None, kent, norm_entity(vmk.entity)).ratio()
-            if r > best:
-                best, best_vid = r, vid
+        where = (kmk.market_type, kmk.game_date) + (() if ladder else (kmk.line,))
+        if (where, kent) not in scored:
+            best_vid, best = "", 0.0
+            for vent, vid in names.get(where, {}).items():
+                r = SequenceMatcher(None, kent, vent).ratio()
+                if r > best:
+                    best, best_vid = r, vid
+            scored[where, kent] = best_vid, best
+        best_vid, best = scored[where, kent]
         if ladder and best_vid:   # same player: point at their nearest line
             best_vid = nearest_line(vendor_by_group[ladder_group(vendor[best_vid])], kmk.line)
         if best >= threshold:

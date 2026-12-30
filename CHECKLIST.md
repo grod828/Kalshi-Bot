@@ -48,12 +48,12 @@ player lines, before the game only, on paper or Kalshi's demo site.
 | 24 | PART | Fills keep Kalshi's trade time, not when we heard. Our own actions keep local time. |
 | 25 | OK | Seconds inside; milliseconds only when signing requests. |
 | 26 | OK | The live stream restarts on a skipped message; repeated trades are dropped by ID. |
-| 27 | PART | Live yes. Not afterwards: we don't save the raw stream. |
+| 27 | PART | Live yes. Afterwards: every book change we read is saved, not every change Kalshi sent. |
 | 28 | PART | In the order Kalshi lists them; a book change we saw at that instant goes first. |
 | 29 | PART | Paper: only what was known then. The history study uses closing prices we wouldn't quite have had. |
 | 30 | PART | Fills use Kalshi's time. The line ahead of us uses the moment we looked. |
 | 31 | OK | Player, number, date and series must all match; doubtful ones never trade. |
-| 32 | GAP | Raw books and odds aren't kept, only what we decided and what filled. |
+| 32 | OK | Paper runs save every raw price change: books, best prices, odds, trades (`recorder.py`). |
 | 33 | GAP | Not tracked. Unknown fee types are charged as the worst case. |
 | 34 | PART | Kalshi's trade list can lag, so paper looks twice. History has no line positions. |
 
@@ -116,7 +116,7 @@ player lines, before the game only, on paper or Kalshi's demo site.
 | 83, 84 | OK | A failed pass pulls everything. A stale live book is never used. |
 | 85 | OK | Ctrl-C and a normal stop cancel everything. After a crash or running out of memory, orders expire within 10 minutes. |
 | 86 | OK | It asks Kalshi again until none are left, and warns if it can't confirm. |
-| 87 | PART | Stale limits yes. No text or email if it stops. |
+| 87 | OK | Stale limits, and a phone alert that arrives even if the Mac is off (`alerts.py`). |
 | 88 | OK | Yes, from its own files plus Kalshi. |
 | 89 | OK | Decisions, orders, fills, cancels, profit: SQLite. |
 | 90 | PART | Price, reason and place in line are saved, but not joined in one record. |

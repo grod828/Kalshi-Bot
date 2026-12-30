@@ -293,6 +293,7 @@ What it does: devigs Pinnacle/Circa/BookMaker (mock feed), builds weighted conse
 - `team_aliases.py` — team-name aliases (Kalshi's short names ↔ common sportsbook names)
 - `vendor_adapter.py` — vendor interface + mock; `ODDS_VENDOR` picks the adapter
 - `sgo_adapter.py` — SportsGameOdds adapter (real odds feed)
+- `recorder.py` — saves raw prices from paper runs; `alerts.py` — phone alert if the bot stops
 - `audit.py` / `run_phase1.py` — coverage + band-frequency study into SQLite, with a two-part pass/fail gate report (events/day + quotable)
 - `config.py` — keys, series tickers, books, thresholds (env-var overridable)
 - `mock_feed.py` — mock sharp + DK/FD odds for `main.py`
@@ -548,6 +549,35 @@ to land, and trades in that time still fill us.
 **Limits:** it can't know how others would react to our orders, and it learns of a fill up to
 about 10 seconds late (20 when many lines trade at once). With `--practice` odds it says nothing
 about profit.
+
+## Saved prices (`recorder.py`)
+Paper runs save every raw price they see to `market_data.sqlite`: Kalshi's best prices for every
+line, full order books for the lines worth quoting, and nine sportsbooks' odds where your plan
+has them. Only changes are written. The file stops growing at 5 GB. `python recorder.py` shows what's there. `RECORD_FILE=off` turns it off.
+
+## Phone alert if the bot stops (`alerts.py`)
+```
+python alerts.py
+```
+That walks you through it once: install the free ntfy app, add the channel it shows, get a test
+message. From then on, if the bot goes quiet for 8 minutes for any reason (crash, sleep, no
+internet) your phone gets an urgent message. The message waits at ntfy, not on the Mac, so it
+arrives even if the Mac is off. If the bot stops itself, it says why. Ctrl-C sends nothing.
+Anyone who knows the channel name can read the messages, so it stays in `alert_channel.txt`,
+which git ignores.
+
+## A full Sunday
+Measured Dec 30 on Jan 3's real listings, odds and books (12 games, 2,826 lines, 573 worth
+quoting, about 160 orders), with a stand-in for Kalshi that answers in 0.16s:
+
+| | Before | Now |
+|---|---|---|
+| Time between checks of our place in line | 5.5s | 3.5s |
+| Order book requests a minute | 108 | 45 |
+| Pricing pass, computing time | 3.4s | 0.9s |
+
+Lines with an order are checked every time; the others take turns, so each is seen about every
+10 seconds. With live order books (a read-only Kalshi key) none of this applies.
 
 ## Not built yet
 
