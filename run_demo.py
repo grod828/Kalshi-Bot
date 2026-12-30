@@ -25,7 +25,9 @@ connection instead, each order expires by itself within 10 minutes.
 from __future__ import annotations
 
 import argparse
+import dataclasses
 import hashlib
+import json
 import dataclasses
 import os
 import signal
@@ -222,10 +224,22 @@ def terminate(*_):
     raise KeyboardInterrupt
 
 
+def settings_code(*extra) -> str:
+    """Short code for every setting that changes what we trade."""
+    values = {k: getattr(config, k) for k in config.POLICY_SETTINGS}
+    text = json.dumps([values, dataclasses.asdict(strategy()), extra], sort_keys=True,
+                      default=lambda v: sorted(v) if isinstance(v, (set, frozenset)) else str(v))
+    return hashlib.sha256(text.encode()).hexdigest()[:6]
+
+
 def rules(a) -> str:
     """What paper results are filed under, so different pricing rules never mix."""
     if a.practice:
         return "practice"
+    return f"{market_rules(a)}, settings {settings_code(a.max)}"
+
+
+def market_rules(a) -> str:
     if a.nfl:
         return f"{config.VENDOR}, NFL player markets, half Kalshi half FanDuel, {config.BLEND_MIN_EDGE * 100:g}c floor"
     return f"{config.VENDOR}, corners, {config.TOP_MIN_EDGE * 100:g}c floor, sized by edge"

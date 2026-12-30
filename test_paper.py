@@ -53,10 +53,11 @@ class Kalshi:
 
 
 class Base(unittest.TestCase):
-    LAG = EVERY = 0                                  # most tests: trades are known at once
+    LAG = EVERY = CANCEL = 0                         # most tests: trades and cancels are instant
 
     def setUp(self):
-        for name, value in (("TRADE_LAG_S", self.LAG), ("TRADES_EVERY_S", self.EVERY)):
+        for name, value in (("TRADE_LAG_S", self.LAG), ("TRADES_EVERY_S", self.EVERY),
+                            ("CANCEL_DELAY_S", self.CANCEL)):
             p = mock.patch.object(paper, name, value)
             p.start()
             self.addCleanup(p.stop)
@@ -178,6 +179,30 @@ class Fills(Base):
         self.om.client.depths([T])
         self.assertTrue(self.ex.groups[gid]["tripped"])
         self.assertEqual([o for o in self.ex.orders.values() if o["status"] == "resting"], [])
+
+
+class SlowCancels(Base):
+    CANCEL = .5
+
+    def test_a_trade_can_beat_our_cancel(self):
+        self.om.reconcile([Desired(T, "no", 40, 100, .40, GAME, KICK)], self.om.sync())
+        self.now += 10
+        self.om.cancel_all(sleep=lambda s: None)
+        gone = self.now
+        self.k.trade(gone + .3, 35, 40)                             # the cancel is still on its way
+        self.k.trade(gone + .7, 35, 40)                             # and now it has arrived
+        self.now += 5
+        self.ex.read_trades()
+        self.assertEqual(sum(r["n"] for r in self.ledger.rows()), 40)
+
+    def test_the_final_read_waits_for_slow_cancels(self):
+        self.om.reconcile([Desired(T, "no", 40, 100, .40, GAME, KICK)], self.om.sync())
+        self.now += 10
+        self.om.cancel_all(sleep=lambda s: None)
+        self.k.trade(self.now + .3, 35, 40)
+        with mock.patch.object(paper, "TRADE_LAG_S", 2):
+            self.assertTrue(self.ex.finish(sleep=lambda s: setattr(self, "now", self.now + s)))
+        self.assertEqual(sum(r["n"] for r in self.ledger.rows()), 40)
 
 
 class LateTrades(Base):
@@ -319,6 +344,21 @@ class Money(Base):
         self.assertIn("STOPPED TRADING KXNFLTD", text)
         with mock.patch.object(config, "QUIT_GAMES", 0):
             self.assertEqual(paper.given_up(self.ledger, "sgo"), {})
+
+    def test_one_lucky_game_is_called_out(self):
+        for g, edge in enumerate((.10, -.01, -.01)):
+            self.log_fill("KXNFLREC", g, edge)
+        self.assertIn("Without the best game: -1.00c a contract. 1 of 3", paper.report(self.ledger))
+
+    def test_changing_a_setting_starts_a_new_test(self):
+        a = mock.Mock(practice=False, nfl=True, max=None)
+        now = run_demo.rules(a)
+        self.assertEqual(run_demo.rules(a), now)
+        for name, value in (("FD_CURVE", 1.2), ("KALSHI_WEIGHT", {}), ("QUOTE_OPEN_HOURS_BEFORE_START", 3)):
+            with mock.patch.object(config, name, value):
+                self.assertNotEqual(run_demo.rules(a), now)
+        a.max = 5
+        self.assertNotEqual(run_demo.rules(a), now)
 
     def test_a_bet_type_gets_enough_games_first(self):
         for g in range(config.QUIT_GAMES - 1):

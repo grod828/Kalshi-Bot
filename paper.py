@@ -37,6 +37,7 @@ TRADE_LAG_S = 2                  # leave the last seconds for next time: they ma
 SETTLE_AFTER_S = 2 * 3600        # don't ask for a result sooner than this after kickoff
 SETTLE_EVERY_S = 600
 GROUP_WINDOW_S = 15              # Kalshi's order-group window on the real site
+CANCEL_DELAY_S = 0.5             # a cancel takes time to arrive: trades can still hit us meanwhile
 MIN_GAMES = 30                   # fewer settled games than this say nothing about profit
 
 SCHEMA = """
@@ -325,7 +326,7 @@ class PaperExchange:
             for want in body["orders"]:
                 o = self.orders.get(want["order_id"])
                 live = o is not None and o["status"] == "resting"
-                out.append({"order_id": want["order_id"], "reduced_by": f"{self._end(o) if live else 0:.2f}",
+                out.append({"order_id": want["order_id"], "reduced_by": f"{self._end(o, now + CANCEL_DELAY_S) if live else 0:.2f}",
                             "error": None if live else {"code": "not_found"}})
             return 200, {"orders": out}
         parts = path.split("/")
@@ -335,7 +336,7 @@ class PaperExchange:
         if method == "GET":
             return 200, {"order": self._show(o)}
         if method == "DELETE":
-            return 200, {"order_id": o["id"], "reduced_by": f"{self._end(o):.2f}"}
+            return 200, {"order_id": o["id"], "reduced_by": f"{self._end(o, now + CANCEL_DELAY_S):.2f}"}
         o["left"] = min(o["left"], float(body["reduce_to"]))
         return 200, {"order_id": o["id"], "remaining_count": f"{o['left']:.2f}"}
 
@@ -453,6 +454,22 @@ def by_series(rows: list) -> dict[str, tuple]:
     return out
 
 
+def without_best_game(rows: list) -> str:
+    """Is one lucky game carrying the result?"""
+    games: dict[str, list] = defaultdict(lambda: [0.0, 0.0])
+    for r in rows:
+        if r["close_mid"] is not None:
+            games[r["game"]][0] += r["n"] * (r["close_mid"] - r["price"]) - r["fee"]
+            games[r["game"]][1] += r["n"]
+    if len(games) < 3:
+        return ""
+    top = max(games, key=lambda g: games[g][0])
+    rest = [v for g, v in games.items() if g != top]
+    good = sum(v[0] > 0 for v in games.values())
+    return (f"  Without the best game: {100 * sum(v[0] for v in rest) / sum(v[1] for v in rest):+.2f}c a contract. "
+            f"{good} of {len(games)} games were above zero.")
+
+
 def given_up(ledger: Ledger, odds: str) -> dict[str, str]:
     """Bet types our own fills say to stop trading -> why. See config.QUIT_GAMES."""
     if not config.QUIT_GAMES:
@@ -494,6 +511,9 @@ def report(ledger: Ledger) -> str:
             for s, (n, mean, luck, size) in kinds.items():
                 out.append(f"  {s:36s}  {100 * mean:+.2f}c a contract, {size:,.0f} contracts, {n} game{'s' * (n != 1)}"
                            + (f", give or take {100 * luck:.2f}c" if n > 1 else ""))
+        best = without_best_game(rows)
+        if best:
+            out.append(best)
         for s, why in given_up(ledger, odds).items():
             out.append(f"  STOPPED TRADING {s}: {why}")
         out.append("Ready for real money? " + verdict(rows, less("close_mid")))

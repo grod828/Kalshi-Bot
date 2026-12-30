@@ -278,6 +278,17 @@ AUDIT_DB = os.getenv("AUDIT_DB", "phase1_audit_live.sqlite" if KALSHI_MARKETS ==
                      else "phase1_audit.sqlite")
 
 # --- scout.py: which series it studies, and how sure it must be ---
+# Paper results are filed under a code made from these settings, so changing one starts a new
+# test instead of blending into the old results. Raise POLICY when the trading logic changes.
+POLICY = 1
+POLICY_SETTINGS = (
+    "POLICY", "VENDOR", "FD_JUICE", "FD_CURVE", "FD_CURVE_MIN", "SHARP_FIRST", "KALSHI_WEIGHT", "BLEND_MIN_EDGE",
+    "BLEND_FULL_EDGE", "BLEND_MAX_GAP", "BLEND_HOLD_SLACK", "TOP_MIN_EDGE", "FULL_SIZE_EDGE", "FILL_SHARE",
+    "INVENTORY_AVERSION", "MEASURED_EDGE", "MIN_LINE_RISK", "MAX_PLAYER_SHARE", "LEAD_MIN_CONTRACTS",
+    "LEAD_MIN_SHARE", "LEAD_SLACK_CENTS", "MAX_QUOTE_AGE_S", "QUOTE_OPEN_HOURS_BEFORE_START",
+    "QUOTE_PULL_MIN_BEFORE_START", "INACTIVES_QUIET_MIN", "LINEUP_WINDOW_EXTRA_EDGE", "NEWS_JUMP_CENTS",
+    "NEWS_WINDOW_S", "NEWS_GAME_JUMP_CENTS", "NEWS_GAME_PLAYERS", "NEWS_ODDS_MOVE", "NEWS_PAUSE_S",
+    "FILL_LINES", "FILL_LINES_SHARE", "FILL_BURST_FRAC", "FILL_WINDOW_S", "NFL_TYPES")
 # A bet type stops trading in paper once its own fills say it isn't worth it: after this many
 # games, even the lucky end of its edge over Kalshi's last pre-game price is under QUIT_EDGE.
 QUIT_GAMES = 10                  # 0 turns this off

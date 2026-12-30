@@ -303,6 +303,7 @@ What it does: devigs Pinnacle/Circa/BookMaker (mock feed), builds weighted conse
 - `practice.py` — made-up FanDuel corners odds for exercising the order code
 - `kalshi_markets.py` — live Kalshi market discovery (public, read-only) → `MarketKey`s
 - `main.py` — the demo
+- `CHECKLIST.md` — 100 questions about the strategy, risk and live system, answered, with the gaps
 - `FRIEND-REVIEW.md` — review packet: decisions to critique + questions for experienced operators
 
 ## Fees
@@ -503,6 +504,10 @@ Kalshi's last pre-game price by 0.2¢, even at the lucky end, stops trading
 **Reading the report:** the edge lines settle down long before the profit does. A positive
 edge that turns negative within minutes means people fill us just before the price moves.
 The report gives no verdict on profit until 30 games have settled.
+
+**Changing a setting starts a new test.** Results are filed under a code made from every setting
+that matters (`POLICY_SETTINGS`), so old and new rules never blend. Cancels take half a second
+to land, and trades in that time still fill us.
 
 **Limits:** it can't know how others would react to our orders, and it learns of a fill up to
 about 10 seconds late. With `--practice` odds it says nothing about profit.
