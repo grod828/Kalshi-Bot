@@ -1,0 +1,167 @@
+# Settings for the any-sport engine:  python run_demo.py --paper --universal
+# Times are minutes before kickoff, prices are cents a contract, shares are 0 to 1.
+# A misspelled or wrongly typed setting stops the bot at startup and says which one.
+
+feed:
+  # What each sportsbook's price counts for. sharp: moves by these are treated as information.
+  # The free odds plan has none of the sharp ones; without them, stand_ins take their place.
+  books:
+    pinnacle:    {weight: 1.0, sharp: true}
+    circa:       {weight: 0.9, sharp: true}
+    bookmaker:   {weight: 0.8, sharp: true}       # BookMaker.eu, the CRIS book
+    fanduel:     {weight: 0.35}
+    draftkings:  {weight: 0.35}
+    betmgm:      {weight: 0.15}
+    caesars:     {weight: 0.15}
+    espnbet:     {weight: 0.1}
+    bovada:      {weight: 0.1}
+  stand_ins: [fanduel, draftkings]
+  devig: power                    # power | multiplicative
+  one_sided_power: 1.08           # books that show only the over pad it more: at least this much off
+  max_quote_age_s: 90             # 60s loop on the free plan. On Pro with --interval 10: 30
+  max_latency_s: 20               # an odds reply slower than this counts as a failure
+  listing_refresh_s: 60           # how often to re-read which markets Kalshi lists
+
+pricing:
+  kalshi_weight: 0.5              # Kalshi's own middle price in fair value; the rest is the sportsbooks
+  target_edge_cents: 0.5          # what we want to keep, after Kalshi's fee...
+  adverse_selection_cents: 0.5    # ...plus this, for being filled when someone knows more
+  model_extra_cents: 0.5          # ...plus this, on a line no sportsbook quotes directly
+  model_max_sd: 0.75              # never price a line further than this from a quoted one...
+  model_max_sd_alone: 0.25        # ...or this, when only one or two main lines are quoted
+  room_cents: 6                   # bid this far below our highest price when nobody competes
+  max_ladder_fix_cents: 2         # quoted lines out of order by more than this: ladder not trusted
+  min_price_cents: 3              # leave the extremes alone
+  max_price_cents: 97
+
+size:
+  max_line_dollars: 500           # most at risk on one line; the per-game limit is in quoting.py
+  event_correlation: 0.3          # how much holdings elsewhere in a game count against a new line
+  inventory_aversion: 1.0         # how quickly holding more makes us ask for more; 0 turns it off
+  min_requote_ticks: 1            # leading by this many cents more than needed isn't worth a move
+
+# First matching row wins. edge and size multiply the settings above; size 0 means no orders.
+bands:
+  default:
+    - {above: 720, edge: 2.0, size: 0.33, state: ACTIVE}            # over 12 hours out
+    - {above: 75,  edge: 1.0, size: 1.0,  state: ACTIVE}            # 12 hours to 75 minutes
+    - {above: 15,  edge: 1.5, size: 0.5,  state: LINEUP_CAUTION}    # lineups and late scratches
+    - {above: 0,   edge: 1.0, size: 1.0,  state: ACTIVE}
+  football:                                                         # inactives come out at 90 minutes
+    - {above: 720, edge: 2.0, size: 0.33, state: ACTIVE}
+    - {above: 100, edge: 1.0, size: 1.0,  state: ACTIVE}
+    - {above: 60,  edge: 1.5, size: 0.0,  state: LINEUP_CAUTION}
+    - {above: 0,   edge: 1.0, size: 1.0,  state: ACTIVE}
+
+safety:
+  open_hours: 12                  # start quoting this long before kickoff
+  cutoff_s: 120                   # everything is gone by this many seconds before kickoff
+  steam_cents: 1.5                # a sharp price moving this much...
+  steam_window_s: 120             # ...within this long pulls that market for one read of the odds
+  pulled_share: 0.34              # this share of a game's sharp prices vanishing pauses the game
+  calm_polls: 3                   # ...until this many normal reads in a row
+  forget_after_min: 30            # a book that stays away this long is no longer waited for
+  max_book_gap_cents: 4           # one sharp book this far from the others: that market waits
+  failures_to_halt: 1             # failed odds reads in a row before every order is pulled
+  failures_to_quit: 10            # ...and before passes count as failed, which soon ends the run
+
+# How each stat is spread around its middle, for lines the sportsbooks don't quote. Measured
+# Dec 30, 2026 by hiding quoted lines and predicting them from the others; the average miss is
+# noted. model: false means only directly quoted lines are priced: the miss was over 1 cent,
+# or there was too little to measure.
+shapes:
+  nfl_total:      {dist: normal, sd: 12.0}                    # 0.42
+  nfl_margin:     {dist: normal, sd: 11.1}                    # 0.74
+  nfl_team:       {dist: normal, sd: 8.5, model: false}       # 1.40: 7s and 3s, not a smooth curve
+  nba_total:      {dist: normal, sd: 16.6}                    # 0.20
+  nba_margin:     {dist: student_t, sd: 12.4, df: 12}         # 0.31
+  nba_team:       {dist: normal, sd: 10.7}                    # 0.20
+  college_total:  {dist: normal, sd: 15.2}                    # 0.33
+  college_margin: {dist: student_t, sd: 11.0, df: 12}         # 0.41
+  cfb_total:      {dist: normal, sd: 13.0, model: false}
+  cfb_margin:     {dist: normal, sd: 13.0, model: false}
+  nhl:            {dist: poisson, model: false}               # 2.40: no ties, so odd totals are likelier
+  soccer_total:   {dist: poisson}                             # 0.64
+  soccer_margin:  {dist: normal, sd: 1.7, model: false}
+  yards:          {dist: lognormal, sigma: 0.55}              # 0.31 to 0.38
+  passing_yards:  {dist: normal, sd: 65}                      # 0.31
+  player_points:  {dist: negbin, r: 8}                        # 0.30
+  player_count:   {dist: negbin, r: 12, model: false}
+  rare:           {dist: poisson, model: false}
+
+# kind: winner | spread | total | team_total | player | both_score
+# stat: the odds feed's name. three_way: a draw is its own outcome. side: what we buy ("no" = sell
+# the over, or sell the team). To add a market, add a line here; no code changes.
+leagues:
+  NFL:
+    feed: NFL
+    sport: nfl
+    bands: football
+    series:
+      KXNFLGAME:      {kind: winner}
+      KXNFLSPREAD:    {kind: spread, shape: nfl_margin}
+      KXNFLTOTAL:     {kind: total, shape: nfl_total}
+      KXNFLTEAMTOTAL: {kind: team_total, shape: nfl_team}
+      KXNFLPASSYDS:   {kind: player, stat: passing_yards, shape: passing_yards}
+      KXNFLRSHYDS:    {kind: player, stat: rushing_yards, shape: yards}
+      KXNFLRECYDS:    {kind: player, stat: receiving_yards, shape: yards}
+      KXNFLREC:       {kind: player, stat: receiving_receptions, shape: player_count}
+      KXNFLTD:        {kind: player, stat: touchdowns, shape: rare}
+  NBA:
+    feed: NBA
+    sport: nba
+    series:
+      KXNBAGAME:   {kind: winner}
+      KXNBASPREAD: {kind: spread, shape: nba_margin}
+      KXNBATOTAL:  {kind: total, shape: nba_total}
+      KXNBAPTS:    {kind: player, stat: points, shape: player_points}
+      KXNBAREB:    {kind: player, stat: rebounds, shape: player_count}
+      KXNBAAST:    {kind: player, stat: assists, shape: player_count}
+      KXNBA3PT:    {kind: player, stat: threePointersMade, shape: player_count}
+  NHL:
+    feed: NHL
+    sport: nhl
+    series:
+      KXNHLGAME:   {kind: winner}
+      KXNHLSPREAD: {kind: spread, shape: nhl}
+      KXNHLTOTAL:  {kind: total, shape: nhl}
+      KXNHLGOAL:   {kind: player, stat: points, shape: rare}
+      KXNHLPTS:    {kind: player, stat: goals+assists, shape: rare}
+  NCAAB:
+    feed: NCAAB
+    sport: ncaab
+    series:
+      KXNCAAMBGAME:   {kind: winner}
+      KXNCAAMBSPREAD: {kind: spread, shape: college_margin}
+      KXNCAAMBTOTAL:  {kind: total, shape: college_total}
+  NCAAF:
+    feed: NCAAF
+    sport: ncaaf
+    series:
+      KXNCAAFGAME:   {kind: winner}
+      KXNCAAFSPREAD: {kind: spread, shape: cfb_margin}
+      KXNCAAFTOTAL:  {kind: total, shape: cfb_total}
+  EPL:                                   # needs a paid odds plan
+    feed: EPL
+    sport: soccer
+    series:
+      KXEPLGAME:    {kind: winner, three_way: true}
+      KXEPLSPREAD:  {kind: spread, shape: soccer_margin}
+      KXEPLTOTAL:   {kind: total, shape: soccer_total}
+      KXEPLBTTS:    {kind: both_score}
+      KXEPLCORNERS: {kind: total, stat: cornerKicks, shape: soccer_total}
+      KXEPLGOAL:    {kind: player, stat: points, shape: rare}
+  LALIGA:                                # needs a paid odds plan
+    feed: LA_LIGA
+    sport: soccer
+    series:
+      KXLALIGAGAME:    {kind: winner, three_way: true}
+      KXLALIGATOTAL:   {kind: total, shape: soccer_total}
+      KXLALIGACORNERS: {kind: total, stat: cornerKicks, shape: soccer_total}
+      KXLALIGAGOAL:    {kind: player, stat: points, shape: rare}
+  MLB:
+    feed: MLB
+    sport: mlb
+    series:
+      KXMLBGAME: {kind: winner}
+      KXMLBHR:   {kind: player, stat: batting_homeRuns, shape: rare}

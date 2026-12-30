@@ -94,6 +94,8 @@ class OrderManager:
         self.client, self.clock, self.budget, self.log = client, clock, budget, log
         self.account_cap = float("inf")              # most at risk over all games, held + resting
         self.pulled_by_kalshi: dict[str, str] = {}   # game -> why its orders were pulled for us
+        self.halted: dict[str, str] = {}             # game -> why it may not have orders (universal.py)
+        self.check = None                            # last look at a whole set of orders (universal.py)
         self.ghosts: list[tuple[float, dict]] = []   # (when, order) we just cancelled
         self.said: dict[str, str] = {}               # ticker -> last reason for skipping it
         self.rest_until: dict[str, float] = {}       # ticker or game -> no new order before this

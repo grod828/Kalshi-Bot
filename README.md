@@ -293,6 +293,11 @@ What it does: devigs Pinnacle/Circa/BookMaker (mock feed), builds weighted conse
 - `team_aliases.py` — team-name aliases (Kalshi's short names ↔ common sportsbook names)
 - `vendor_adapter.py` — vendor interface + mock; `ODDS_VENDOR` picks the adapter
 - `sgo_adapter.py` — SportsGameOdds adapter (real odds feed)
+- `config.yaml` — every setting of the any-sport engine; `settings.py` checks it and refuses typos
+- `universal.py` — any-sport planner: Kalshi listings + odds feed → orders; matching, final price checks
+- `oracle.py` — any-sport odds reading: devig, book weights, bad-print filter
+- `dists.py` — prices lines no sportsbook quotes (normal, Student t, lognormal, Poisson, negative binomial)
+- `states.py` — what each game may do now: active, lineup caution, news, stale odds, closed
 - `recorder.py` — saves raw prices from paper runs; `alerts.py` — phone alert if the bot stops
 - `audit.py` / `run_phase1.py` — coverage + band-frequency study into SQLite, with a two-part pass/fail gate report (events/day + quotable)
 - `config.py` — keys, series tickers, books, thresholds (env-var overridable)
@@ -549,6 +554,50 @@ to land, and trades in that time still fill us.
 **Limits:** it can't know how others would react to our orders, and it learns of a fill up to
 about 10 seconds late (20 when many lines trade at once). With `--practice` odds it says nothing
 about profit.
+
+## Any sport (`run_demo.py --paper --universal`)
+
+```bash
+pip install pyyaml
+SGO_MAX_GAMES=100000 python run_demo.py --paper --universal --leagues NFL,NBA
+```
+
+One engine for every market in `config.yaml`: 39 Kalshi series over NFL, NBA, NHL, college football
+and basketball, MLB, the Premier League and La Liga. Winners, spreads, totals, team totals, player
+lines. Adding a market is one line there, no code. Leave out `--leagues` for all of them. Paper only.
+It doesn't touch `--nfl` or `--soccer`, and its results are filed apart from theirs.
+
+**Fair value.** Each book's padding comes off with the power method, two-way or three-way, then the
+books are averaged by weight (Pinnacle and Circa most, once the odds plan has them). A line nobody
+quotes comes from a curve through the ones that are, bent to pass through every quote, with an extra
+0.5¢ of edge. Kinds where that missed by over 1¢ on real odds are quoted lines only. Half of fair
+value is Kalshi's own middle price, as in the other modes.
+
+**What we ask for:** at least fee + 0.5¢ target + 0.5¢ for being picked off, more when holding more
+in that game, times the band for time to kickoff.
+
+| State | When | Orders |
+|---|---|---|
+| ACTIVE | normally | full; over 12 hours out, twice the edge and a third of the size |
+| LINEUP_CAUTION | 75 to 15 minutes before (football: 100 to 60) | 1.5 times the edge, half size (football: none) |
+| NEWS_SUSPENDED | sharp books take down a third of their prices, or a whole main market, or the game | none until 3 normal reads in a row |
+| STALE_HALTED | the odds feed fails or takes over 20s | none until it answers, then the usual minute's pause |
+| PRE_MATCH_CLOSED | 2 minutes before the start, or the feed says it started | none, ever again |
+
+Also: a sharp price moving 1.5¢ in two minutes pulls that market for one read. One sharp book over 4¢
+from the others stops that market. The start is the earliest time any source gives: on Dec 30 Kalshi
+listed every Premier League goal total an hour late.
+
+**Checked Dec 30 on real listings and odds** (47 games). Our prices against Kalshi's middle: typically
+0.5 to 1.5¢ apart in all 24 series, and 26 of 2,475 lines over 5¢, nearly all NBA player lines. With the
+odds feed cut mid-run, all 127 paper orders were gone before the pass ended.
+
+**What it costs in odds.** Each game counts each time it's read. NBA and NHL that night were 19 games,
+about 1,100 an hour: the free plan's 2,500 a month last two hours. It needs the paid plan.
+
+**Not proven:** that these markets pay whoever rests in line. Only the NFL and soccer lines above were
+studied (`scout.py`). Selling a position back to cut risk isn't built: exposure is held down by asking
+for more edge and by the per-game limit.
 
 ## Saved prices (`recorder.py`)
 Paper runs save every raw price they see to `market_data.sqlite`: Kalshi's best prices for every

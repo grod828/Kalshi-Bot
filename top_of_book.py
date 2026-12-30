@@ -167,11 +167,15 @@ def target(base: list[Desired], filled_at_plan: dict, snap, depths: dict[str, De
     left out don't tie any of it up. Returns (orders, how many are first / tied / out)."""
     out, places = [], {"first": 0, "tied": 0, "out": 0}
     riding: dict[str, float] = {}                    # outcome -> contracts we hold on it
+    around: dict[str, float] = {}                    # game -> the same, over all its outcomes
     for t, n in snap.filled.items():
         riding[same_outcome(t)] = riding.get(same_outcome(t), 0) + n
+        around[t.split("-")[1]] = around.get(t.split("-")[1], 0) + n
     for plan in base:
         depth, mine = depths.get(plan.ticker) or Depth(), snap.own_size(plan.ticker, plan.side)
-        d = reprice(plan, depth, mine, riding.get(same_outcome(plan.ticker), 0))
+        own = riding.get(same_outcome(plan.ticker), 0)
+        rest = around.get(plan.ticker.split("-")[1], 0) - own        # the game's other outcomes
+        d = reprice(plan, depth, mine, own + config.EVENT_CORRELATION * rest)
         price, where = best_price(d, depth, mine) if d else (0, "out")
         if where == "out":
             places["out"] += 1

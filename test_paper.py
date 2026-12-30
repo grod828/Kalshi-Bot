@@ -391,7 +391,7 @@ class Money(Base):
         self.assertIn("Without the best game: -1.00c a contract. 1 of 3", paper.report(self.ledger))
 
     def test_changing_a_setting_starts_a_new_test(self):
-        a = mock.Mock(practice=False, nfl=True, max=None)
+        a = mock.Mock(practice=False, universal=False, nfl=True, max=None)
         now = run_demo.rules(a)
         self.assertEqual(run_demo.rules(a), now)
         for name, value in (("FD_CURVE", 1.2), ("KALSHI_WEIGHT", {}), ("QUOTE_OPEN_HOURS_BEFORE_START", 3)):
