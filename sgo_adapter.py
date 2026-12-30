@@ -219,6 +219,9 @@ class SportsGameOddsAdapter:
             params["includeAltLines"] = "true"          # ladders + corners need alternates
         if config.TODAY_ONLY:
             params["startsBefore"] = eastern_day_end_utc().strftime("%Y-%m-%dT%H:%M:%SZ")
+        if config.VENDOR_HOURS_AHEAD:
+            end = dt.datetime.now(dt.timezone.utc) + dt.timedelta(hours=config.VENDOR_HOURS_AHEAD)
+            params["startsBefore"] = min(params.get("startsBefore", "9999"), end.strftime("%Y-%m-%dT%H:%M:%SZ"))
         assert set(params) <= set(REQUEST_PARAMS), "add new params to REQUEST_PARAMS"
         headers = {"x-api-key": self.api_key} if self.api_key else {}
         out, cursor = [], ""

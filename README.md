@@ -285,6 +285,7 @@ What it does: devigs Pinnacle/Circa/BookMaker (mock feed), builds weighted conse
 - `kalshi_client.py` — signed order client, demo site only
 - `order_manager.py` — keeps resting orders matching the prices we want; tracks fills
 - `run_demo.py` — the demo-site bot: loop, stop conditions, cancel-all
+- `paper.py` — paper trading on real market data: simulated fills, profit log, report
 - `guard.py` — news protection: what pauses a game, and the account-wide limits
 - `top_of_book.py` — moves each order to the front of the line, within its price range
 - `practice.py` — made-up FanDuel corners odds for exercising the order code
@@ -385,8 +386,35 @@ post, so it's left for the results to decide.
 empty, so expect few fills there; its NFL touchdown books are busy. In first TD scorer, resting orders are added up against the cap
 even though only one can lose, so fewer rest than the pricing allows.
 
+## Paper trading (`run_demo.py --paper`)
+
+The same bot on Kalshi's **real** market data, with a pretend $200,000. No key, and nothing
+is sent: `paper.py` stands in for Kalshi's order API and only reads public data.
+
+```bash
+ODDS_VENDOR=sportsgameodds python run_demo.py --paper --nfl     # real odds
+python run_demo.py --report                                     # results so far
+```
+
+**When an order fills:** only when real people traded there while it was resting. A trade at
+a worse price than ours would have hit us first. A trade at our price counts only after
+everyone already in line when we joined. Trades that happened just before a cancel still
+count, since those are the ones news causes. Checked on 318 real trades from Giants at Lions
+(Dec 28): 40 random orders all matched a separate calculation.
+
+**What's recorded per fill** (`paper.sqlite`): price, fee, the sportsbooks' fair value at the
+time, Kalshi's middle price 1, 5 and 30 minutes later and just before the kickoff pull, the
+last fair value before the pull, and the final result once Kalshi settles it.
+
+**Reading the report:** the edge lines settle down long before the profit does. A positive
+edge that turns negative within minutes means people fill us just before the price moves.
+The report gives no verdict on profit until 30 games have settled.
+
+**Limits:** it can't know how others would react to our orders, and it learns of a fill up to
+about 10 seconds late. With `--practice` odds it says nothing about profit.
+
 ## Not built yet
 
 WebSocket feeds (order books and fills are polled every 2 seconds), quoting both sides,
-in-play quoting, a paper-trading profit log, selling a position back, a
+in-play quoting, selling a position back, a
 faster loop than the odds plan allows, and any real-money trading.

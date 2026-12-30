@@ -299,6 +299,19 @@ class Reconcile(Base):
         self.assertEqual(len(self.ex.live()), 1)
 
 
+class SettledGames(Base):
+    def test_finished_games_stop_counting_towards_the_limits(self):
+        self.go(want())
+        self.ex.fill("o1", 100)
+        held = [{"ticker": T1, "position_fp": "-100", "market_exposure_dollars": "40", "fees_paid_dollars": "0"}]
+        self.assertEqual(self.om.sync().risk, {GAME: 40})           # position list may lag: count our own
+        self.now += 5 * 3600
+        self.ex.positions = held
+        self.assertEqual(self.om.sync().risk, {GAME: 40})           # still open hours later
+        self.ex.positions = []
+        self.assertEqual((self.om.sync().risk, self.om.sync().filled), ({}, {}))
+
+
 class LostReplies(Base):
     def test_lost_create_that_worked_is_found_not_repeated(self):
         self.ex.lose_reply = True

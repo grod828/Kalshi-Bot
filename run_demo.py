@@ -5,6 +5,10 @@
   python run_demo.py --practice --nfl     the same on NFL anytime touchdowns
   python run_demo.py                      real odds (set ODDS_VENDOR=sportsgameodds)
 
+  python run_demo.py --paper              real prices, simulated fills, no key needed;
+                                          add --nfl for touchdowns
+  python run_demo.py --report             what paper trading has made so far
+
   --passes N        stop after N passes        --interval S    seconds between passes
   --open-hours H    quote games up to H hours away (default 12); the kickoff pull
                     can't be changed           --max N         most contracts per line,
@@ -29,6 +33,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 import config
 import kalshi_client
+import paper
 from audit import open_db, run_audit_pass
 from book import depth_from_api
 from guard import Guard, cap_account
@@ -44,10 +49,10 @@ class Stop(Exception):
     """A reason to pull everything and exit."""
 
 
-def plan(vendor, snap: Snapshot, con) -> tuple[list, dict]:
-    """One pricing pass on the DEMO site's markets -> (the orders we want, before
+def plan(vendor, snap: Snapshot, con, env: str = "demo") -> tuple[list, dict]:
+    """One pricing pass on the demo (paper: real) site's markets -> (the orders we want, before
     top_of_book.py moves them to the front of the line; every line's odds, for guard.py)."""
-    demo = LiveKalshiMarkets(env="demo", verbose=False)
+    demo = LiveKalshiMarkets(env=env, verbose=False)
     with ThreadPoolExecutor(2) as pool:              # two different sites: no need to queue
         k, v = pool.submit(demo.fetch), pool.submit(vendor.fetch)
         kalshi, (markets, quotes) = k.result(), v.result()
@@ -105,6 +110,7 @@ def trade(om: OrderManager, make_plan, passes: int | None, interval: float,
             n += 1
             if os.path.exists(stop_file):
                 raise Stop(f"found {stop_file} file")
+            started = om.clock()
             try:
                 equity = om.client.equity()
                 start_equity = max(om.day_start(equity), start_equity or equity)
@@ -126,9 +132,10 @@ def trade(om: OrderManager, make_plan, passes: int | None, interval: float,
                            f"lines; most at risk in one game ${max(snap.risk.values(), default=0):,.2f}, "
                            f"${sum(snap.risk.values()):,.2f} in all (limit ${om.account_cap:,.2f})")
                 if passes is None or n < passes:
+                    due = started + interval                     # slow checks don't delay fresh odds
                     for second in range(1, max(1, int(interval)) + 1):
-                        if os.path.exists(stop_file):            # notice STOP within a second
-                            break
+                        if os.path.exists(stop_file) or om.clock() >= due:
+                            break                                # notices STOP within a second
                         sleep(1)
                         if base and second % config.BOOK_SECONDS == 0 and second < interval:
                             step(om, guard, base, filled_at_plan, max_contracts)
@@ -156,19 +163,61 @@ def trade(om: OrderManager, make_plan, passes: int | None, interval: float,
     return why
 
 
+def terminate(*_):
+    raise KeyboardInterrupt
+
+
+def run_paper(vendor, con, a) -> None:
+    """The same loop on Kalshi's real market data, filling from its real trades."""
+    ledger, cfg = paper.Ledger(), StratConfig()
+    ex = paper.PaperExchange(ledger, cfg.bankroll, "practice" if a.practice else config.VENDOR)
+    om = OrderManager(kalshi_client.DemoClient("paper", "", transport=ex), "paper_orders.sqlite",
+                      budget=cfg.event_budget)
+
+    def make_plan(snap):
+        base, odds = plan(vendor, snap, con, env="prod")
+        ex.note(base, odds)
+        return base, odds
+    print(f"PAPER TRADING: real prices, a pretend ${cfg.bankroll:,.0f}. Nothing is sent to Kalshi. "
+          f"Ctrl-C or a {config.STOP_FILE} file stops it.")
+    signal.signal(signal.SIGTERM, terminate)
+    trade(om, make_plan, a.passes, a.interval, max_contracts=a.max)
+    print("Reading the last real trades (up to a minute; Ctrl-C to skip)...")
+    try:
+        complete = ex.finish()
+    except KeyboardInterrupt:
+        complete = False
+    if not complete:
+        print("Couldn't read the last few trades, so a fill or two may be missing.")
+    print("\n" + paper.report(ledger))
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description="Kalshi DEMO order runner",
                                  epilog="Stop with Ctrl-C or a file called STOP.")
     ap.add_argument("--dry", action="store_true", help="plan only: no key, sends nothing")
     ap.add_argument("--practice", action="store_true", help="made-up FanDuel odds")
+    ap.add_argument("--paper", action="store_true", help="real market data, simulated fills")
+    ap.add_argument("--report", action="store_true", help="show paper trading results")
     ap.add_argument("--nfl", action="store_true", help="NFL touchdowns instead of soccer corners")
     ap.add_argument("--passes", type=int)
     ap.add_argument("--interval", type=float, default=config.DEMO_LOOP_SECONDS)
     ap.add_argument("--open-hours", type=float)
     ap.add_argument("--max", type=int, help="most contracts per line, filled ones included")
     a = ap.parse_args()
+    if a.dry and a.paper:
+        ap.error("--dry shows the plan once, --paper keeps trading: choose one")
+    if a.report:
+        ledger = paper.Ledger()
+        try:
+            paper.PaperExchange(ledger, 0).settle_finished(force=True)
+        except OSError as e:
+            print(f"Couldn't look up new results ({e}); showing what's saved.")
+        print(paper.report(ledger))
+        return
     if a.open_hours:
         config.QUOTE_OPEN_HOURS_BEFORE_START = a.open_hours
+    config.VENDOR_HOURS_AHEAD = config.QUOTE_OPEN_HOURS_BEFORE_START
     if a.nfl:
         config.KALSHI_SERIES = {t: config.ALL_SERIES[t] for t in config.NFL_TYPES}
     if a.practice:
@@ -182,7 +231,7 @@ def main() -> None:
         raise SystemExit("Choose odds: --practice, or set ODDS_VENDOR=sportsgameodds")
     else:
         vendor = get_vendor_adapter(config.VENDOR)
-    con = open_db("demo_audit.sqlite")
+    con = open_db("paper_audit.sqlite" if a.paper else "demo_audit.sqlite")
 
     if a.dry:
         try:
@@ -200,14 +249,15 @@ def main() -> None:
         print(f"{len(want)} orders on {len({d.game for d in want})} games: "
               + ", ".join(f"{v} {k}" for k, v in places.items()) + " in line. Nothing was sent.")
         return
+    if a.paper:
+        run_paper(vendor, con, a)
+        return
     if not config.KALSHI_DEMO_KEY_ID:
         raise SystemExit("Set KALSHI_DEMO_KEY_ID and KALSHI_DEMO_KEY_PATH first (see README), or use --dry")
     client = kalshi_client.DemoClient(config.KALSHI_DEMO_KEY_ID, config.KALSHI_DEMO_KEY_PATH)
     om = OrderManager(client, budget=StratConfig().event_budget)
     print(f"DEMO site only: {kalshi_client.DEMO_HOST}. Ctrl-C or a {config.STOP_FILE} file stops it.")
 
-    def terminate(*_):
-        raise KeyboardInterrupt
     signal.signal(signal.SIGTERM, terminate)
     trade(om, lambda snap: plan(vendor, snap, con), a.passes, a.interval, max_contracts=a.max)
 
